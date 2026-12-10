@@ -1,0 +1,1257 @@
+import React, { useEffect, useState } from 'react';
+import { isWebSerialSupported, SigCapTransport } from '../lib/transport';
+import {
+  AdcRegsResponse,
+  ADS8681W_RANGES,
+  CalibrationData,
+  DeviceStatus,
+  SelftestSummary,
+  TransportKind,
+  WifiNetwork,
+  WifiStatus,
+} from '../lib/types';
+import { ModalId } from './TopMenuBar';
+
+interface ModalsProps {
+  activeModal: ModalId;
+  onClose: () => void;
+  transport: SigCapTransport | null;
+  transportKind: TransportKind;
+  status: DeviceStatus | null;
+  adcRegs: AdcRegsResponse | null;
+  recentHosts: string[];
+  onConnectUsb: (allPorts: boolean) => Promise<void>;
+  onConnectNetwork: (host: string) => Promise<void>;
+  onStartDemo: () => Promise<void>;
+  onDisconnect: () => Promise<void>;
+  onStatusUpdated: (s: DeviceStatus) => void;
+  onWifiUpdated: (w: WifiStatus) => void;
+  onAdcUpdated: (r: AdcRegsResponse) => void;
+  onCalUpdated: (c: CalibrationData) => void;
+  onLog: (
+    source: 'USB' | 'NET' | 'SYS' | 'CAP' | 'DEMO',
+    level: 'info' | 'ok' | 'warn' | 'error',
+    type: string,
+    message: string,
+  ) => void;
+}
+
+function hex4(n: number | undefined): string {
+  if (n === undefined || !Number.isFinite(n)) return '---';
+  return `0x${(n & 0xffff).toString(16).toUpperCase().padStart(4, '0')}`;
+}
+
+function hex8(n: number | undefined): string {
+  if (n === undefined || !Number.isFinite(n)) return '---';
+  return `0x${(n >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
+}
+
+export const Modals: React.FC<ModalsProps> = ({
+  activeModal,
+  onClose,
+  transport,
+  transportKind,
+  status,
+  adcRegs,
+  recentHosts,
+  onConnectUsb,
+  onConnectNetwork,
+  onStartDemo,
+  onDisconnect,
+  onStatusUpdated,
+  onWifiUpdated,
+  onAdcUpdated,
+  onCalUpdated,
+  onLog,
+}) => {
+  useEffect(() => {
+    if (activeModal === 'none') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeModal, onClose]);
+
+  if (activeModal === 'none') return null;
+
+  return (
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      {activeModal === 'connect' && (
+        <ConnectModal
+          transportKind={transportKind}
+          recentHosts={recentHosts}
+          onConnectUsb={onConnectUsb}
+          onConnectNetwork={onConnectNetwork}
+          onStartDemo={onStartDemo}
+          onDisconnect={onDisconnect}
+          onClose={onClose}
+        />
+      )}
+      {activeModal === 'wifi' && (
+        <WifiModal
+          transport={transport}
+          transportKind={transportKind}
+          status={status}
+          onWifiUpdated={onWifiUpdated}
+          onConnectNetwork={onConnectNetwork}
+          onLog={onLog}
+          onClose={onClose}
+        />
+      )}
+      {activeModal === 'adc' && (
+        <AdcModal
+          transport={transport}
+          adcRegs={adcRegs}
+          onAdcUpdated={onAdcUpdated}
+          onLog={onLog}
+          onClose={onClose}
+        />
+      )}
+      {activeModal === 'cal' && (
+        <CalModal
+          transport={transport}
+          status={status}
+          onCalUpdated={onCalUpdated}
+          onLog={onLog}
+          onClose={onClose}
+        />
+      )}
+      {activeModal === 'diag' && (
+        <DiagModal
+          transport={transport}
+          status={status}
+          onStatusUpdated={onStatusUpdated}
+          onDisconnect={onDisconnect}
+          onLog={onLog}
+          onClose={onClose}
+        />
+      )}
+      {activeModal === 'about' && <AboutModal onClose={onClose} />}
+    </div>
+  );
+};
+
+/* ── 1. Connect Modal ───────────────────────────────────────────────────── */
+
+const ConnectModal: React.FC<{
+  transportKind: TransportKind;
+  recentHosts: string[];
+  onConnectUsb: (allPorts: boolean) => Promise<void>;
+  onConnectNetwork: (host: string) => Promise<void>;
+  onStartDemo: () => Promise<void>;
+  onDisconnect: () => Promise<void>;
+  onClose: () => void;
+}> = ({
+  transportKind,
+  recentHosts,
+  onConnectUsb,
+  onConnectNetwork,
+  onStartDemo,
+  onDisconnect,
+  onClose,
+}) => {
+  const [host, setHost] = useState(recentHosts[0] || 'sigcap-cd5c.local');
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const webSerialOk = isWebSerialSupported();
+
+  const run = async (tag: string, fn: () => Promise<void>) => {
+    setBusy(tag);
+    setError(null);
+    try {
+      await fn();
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="modal-card">
+      <div className="instrument-header">
+        <div className="instrument-title">
+          <span>CONNECT TO SIGCAP DEVICE</span>
+        </div>
+        <button className="btn" onClick={onClose}>✕</button>
+      </div>
+
+      <div className="modal-body">
+        {error && <div className="alert-banner error">{error}</div>}
+
+        <div className="card-split">
+          {/* USB WebSerial */}
+          <div className="sub-card">
+            <h3>
+              <span className={`status-dot ${transportKind === 'usb' ? 'ok' : ''}`} />
+              USB WebSerial (Direct)
+            </h3>
+            <p className="hint">
+              Connects to ESP32-S3 native USB Serial/JTAG (<code>303A:1001</code>) with zero UART adapter.
+              Ideal for initial Wi-Fi provisioning, bench capture, and diagnostics.
+            </p>
+            {!webSerialOk && (
+              <div className="alert-banner">
+                WebSerial requires Chromium (Chrome / Edge / Brave) over HTTPS or <code>localhost</code>.
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 'auto' }}>
+              <button
+                className="btn btn-primary btn-lg"
+                disabled={!webSerialOk || busy !== null}
+                onClick={() => run('usb', () => onConnectUsb(false))}
+              >
+                {busy === 'usb' ? 'CONNECTING…' : 'CONNECT SIGCAP USB'}
+              </button>
+              <button
+                className="btn btn-lg"
+                disabled={!webSerialOk || busy !== null}
+                onClick={() => run('usb-all', () => onConnectUsb(true))}
+                title="Show all serial ports without VID/PID filter"
+              >
+                ALL PORTS…
+              </button>
+            </div>
+          </div>
+
+          {/* Network HTTP */}
+          <div className="sub-card">
+            <h3>
+              <span className={`status-dot ${transportKind === 'network' ? 'info' : ''}`} />
+              Network (Wi-Fi / HTTP)
+            </h3>
+            <p className="hint">
+              Connects over local Wi-Fi via mDNS or IP using SigCapFW&apos;s raw binary HTTP API
+              (CORS + Chrome Local Network Access enabled).
+            </p>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (host.trim()) void run('net', () => onConnectNetwork(host.trim()));
+              }}
+              style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 'auto' }}
+            >
+              <div className="field">
+                <label htmlFor="sigcap-host-input">Device Hostname or IP</label>
+                <input
+                  id="sigcap-host-input"
+                  className="input"
+                  value={host}
+                  onChange={(e) => setHost(e.target.value)}
+                  placeholder="sigcap-cd5c.local or 192.168.1.50"
+                />
+              </div>
+              <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                {Array.from(new Set([...recentHosts, 'sigcap-cd5c.local', '192.168.4.1'])).slice(0, 4).map((h) => (
+                  <button
+                    key={h}
+                    type="button"
+                    className="btn"
+                    onClick={() => setHost(h)}
+                    style={{ fontSize: 10.5 }}
+                  >
+                    {h}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="submit"
+                className="btn btn-primary btn-lg"
+                disabled={!host.trim() || busy !== null}
+              >
+                {busy === 'net' ? 'CONNECTING…' : 'CONNECT NETWORK'}
+              </button>
+            </form>
+          </div>
+        </div>
+
+        {/* Demo Mode strip */}
+        <div className="sub-card" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+          <div style={{ maxWidth: 460 }}>
+            <h3>Simulated Bench Mode (No Hardware)</h3>
+            <p className="hint">
+              Synthesizes realistic 230 Vrms 50 Hz mains + non-linear SMPS current harmonics and AMC chopper spurs
+              at 200 kSPS so you can test graphs, FFT, and settings immediately.
+            </p>
+          </div>
+          <button
+            className="btn btn-run btn-lg"
+            disabled={busy !== null}
+            onClick={() => run('demo', onStartDemo)}
+          >
+            {busy === 'demo' ? 'STARTING…' : 'LAUNCH DEMO'}
+          </button>
+        </div>
+      </div>
+
+      <div className="modal-footer">
+        {transportKind !== 'disconnected' && (
+          <button
+            className="btn btn-stop"
+            style={{ marginRight: 'auto' }}
+            onClick={() => run('disc', onDisconnect)}
+          >
+            DISCONNECT CURRENT
+          </button>
+        )}
+        <button className="btn" onClick={onClose}>CLOSE</button>
+      </div>
+    </div>
+  );
+};
+
+/* ── 2. Wi-Fi & Network Provisioning Modal ──────────────────────────────── */
+
+const WifiModal: React.FC<{
+  transport: SigCapTransport | null;
+  transportKind: TransportKind;
+  status: DeviceStatus | null;
+  onWifiUpdated: (w: WifiStatus) => void;
+  onConnectNetwork: (host: string) => Promise<void>;
+  onLog: ModalsProps['onLog'];
+  onClose: () => void;
+}> = ({ transport, transportKind, status, onWifiUpdated, onConnectNetwork, onLog, onClose }) => {
+  const [wifi, setWifi] = useState<WifiStatus | null>(status?.wifi ?? null);
+  const [ssid, setSsid] = useState(status?.wifi?.ssid ?? '');
+  const [password, setPassword] = useState('');
+  const [hostname, setHostname] = useState(status?.wifi?.hostname ?? '');
+  const [txPower, setTxPower] = useState(status?.wifi?.tx_power_dbm ?? 13);
+  const [autoconnect, setAutoconnect] = useState(status?.wifi?.autoconnect ?? true);
+  const [aps, setAps] = useState<WifiNetwork[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ kind: 'ok' | 'warn' | 'error'; text: string } | null>(null);
+
+  const src = transportKind === 'usb' ? 'USB' : transportKind === 'network' ? 'NET' : 'DEMO';
+
+  const refresh = async () => {
+    if (!transport) return;
+    setBusy('refresh');
+    setNotice(null);
+    try {
+      const w = await transport.getWifi();
+      setWifi(w);
+      setSsid((prev) => prev || w.ssid);
+      setHostname((prev) => prev || w.hostname);
+      setTxPower(w.tx_power_dbm || 13);
+      setAutoconnect(w.autoconnect);
+      onWifiUpdated(w);
+    } catch (e) {
+      setNotice({ kind: 'error', text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  useEffect(() => {
+    void refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleScan = async () => {
+    if (!transport) return;
+    setBusy('scan');
+    setNotice(null);
+    try {
+      const list = await transport.scanWifi();
+      setAps(list);
+      onLog(src, 'info', 'WIFI_SCAN', `Found ${list.length} 2.4 GHz networks`);
+    } catch (e) {
+      setNotice({ kind: 'error', text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!transport) return;
+    if (!ssid.trim()) {
+      setNotice({ kind: 'warn', text: 'Enter an SSID before saving.' });
+      return;
+    }
+    setBusy('save');
+    setNotice(null);
+    try {
+      const w = await transport.setWifi({
+        ssid: ssid.trim(),
+        password: password || undefined,
+        hostname: hostname.trim() || undefined,
+        tx_power_dbm: txPower,
+        autoconnect,
+        connect: true,
+      });
+      setWifi(w);
+      setPassword('');
+      onWifiUpdated(w);
+      onLog(
+        src,
+        w.connected ? 'ok' : 'info',
+        'WIFI_CFG',
+        w.connected ? `Connected to ${w.ssid} (${w.ip})` : `Saved Wi-Fi "${ssid.trim()}" (${w.mode})`,
+      );
+      setNotice({
+        kind: w.connected ? 'ok' : 'warn',
+        text: w.connected
+          ? `Connected to ${w.ssid} — IP ${w.ip} (${w.mdns_name || `${w.hostname}.local`})`
+          : 'Credentials saved and connection initiated. Click Refresh in a few seconds if IP is pending.',
+      });
+    } catch (err) {
+      setNotice({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleAction = async (tag: string, label: string, fn: () => Promise<WifiStatus>) => {
+    setBusy(tag);
+    setNotice(null);
+    try {
+      const w = await fn();
+      setWifi(w);
+      onWifiUpdated(w);
+      onLog(src, 'info', label, `Wi-Fi mode=${w.mode}${w.ip ? ` ip=${w.ip}` : ''}`);
+      setNotice({ kind: 'ok', text: `${label}: mode=${w.mode}${w.ip ? ` (${w.ip})` : ''}` });
+    } catch (err) {
+      setNotice({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const switchToNetwork = async (target: string) => {
+    setBusy('switch');
+    setNotice(null);
+    try {
+      await onConnectNetwork(target);
+      onClose();
+    } catch (err) {
+      setNotice({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="modal-card">
+      <div className="instrument-header">
+        <div className="instrument-title">
+          <span>WI-FI &amp; NETWORK CONFIGURATION</span>
+        </div>
+        <div className="instrument-controls">
+          <button className="btn" disabled={busy !== null} onClick={refresh}>
+            {busy === 'refresh' ? '…' : 'REFRESH'}
+          </button>
+          <button className="btn" onClick={onClose}>✕</button>
+        </div>
+      </div>
+
+      <div className="modal-body">
+        {!transport && (
+          <div className="alert-banner">Connect to a device over USB or Network first.</div>
+        )}
+        {notice && (
+          <div className={`alert-banner ${notice.kind === 'error' ? 'error' : notice.kind === 'ok' ? 'ok' : ''}`}>
+            {notice.text}
+          </div>
+        )}
+
+        {/* Current Wi-Fi live status */}
+        {wifi && (
+          <div className="sub-card">
+            <h3>
+              <span className={`status-dot ${wifi.connected ? 'ok' : wifi.active ? 'warn' : ''}`} />
+              Live Radio Status
+            </h3>
+            <table className="kv-table">
+              <tbody>
+                <tr><td>Mode / State</td><td>{wifi.mode.toUpperCase()} · {wifi.connected ? 'CONNECTED' : wifi.connecting ? 'CONNECTING…' : 'IDLE'}</td></tr>
+                <tr><td>SSID / Channel</td><td>{wifi.ssid || '—'} {wifi.channel ? `(Ch ${wifi.channel}, ${wifi.rssi} dBm)` : ''}</td></tr>
+                <tr><td>IP / mDNS</td><td>{wifi.ip || '—'} {wifi.mdns_name ? `· ${wifi.mdns_name}` : ''}</td></tr>
+                <tr><td>HTTP API / TX Power</td><td>{wifi.http_running ? `RUNNING :${wifi.http_port}` : 'STOPPED'} · {wifi.tx_power_dbm} dBm</td></tr>
+              </tbody>
+            </table>
+
+            {transportKind === 'usb' && wifi.ip && wifi.http_running && (
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  className="btn btn-primary btn-lg"
+                  disabled={busy !== null}
+                  onClick={() => switchToNetwork(wifi.ip)}
+                >
+                  {busy === 'switch' ? 'SWITCHING…' : `SWITCH TO NETWORK (${wifi.ip})`}
+                </button>
+                {wifi.mdns_name && (
+                  <button
+                    className="btn btn-lg"
+                    disabled={busy !== null}
+                    onClick={() => switchToNetwork(wifi.mdns_name)}
+                  >
+                    USE {wifi.mdns_name}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Station credentials form */}
+        <form className="sub-card" onSubmit={handleSave}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <h3>Station Credentials (Saved to NVS)</h3>
+            <button
+              type="button"
+              className="btn"
+              disabled={!transport || busy !== null}
+              onClick={handleScan}
+            >
+              {busy === 'scan' ? 'SCANNING…' : 'SCAN 2.4 GHZ'}
+            </button>
+          </div>
+
+          {aps.length > 0 && (
+            <div className="ap-list">
+              {aps.map((ap, idx) => (
+                <button
+                  key={`${ap.ssid}-${ap.channel}-${idx}`}
+                  type="button"
+                  className="ap-row"
+                  onClick={() => setSsid(ap.ssid)}
+                >
+                  <span>{ap.ssid || '<hidden>'}</span>
+                  <span style={{ color: 'var(--text-muted)' }}>
+                    Ch {ap.channel} · {ap.rssi} dBm · {ap.auth}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="form-grid">
+            <div className="field">
+              <label htmlFor="wifi-ssid">SSID (2.4 GHz)</label>
+              <input
+                id="wifi-ssid"
+                className="input"
+                value={ssid}
+                onChange={(e) => setSsid(e.target.value)}
+                placeholder="MyLabWiFi"
+                disabled={!transport}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="wifi-pass">Password</label>
+              <input
+                id="wifi-pass"
+                type="password"
+                className="input"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder={wifi?.has_password ? '(stored in NVS — leave blank to keep)' : 'WPA2 passphrase'}
+                disabled={!transport}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="wifi-host">mDNS Hostname</label>
+              <input
+                id="wifi-host"
+                className="input"
+                value={hostname}
+                onChange={(e) => setHostname(e.target.value)}
+                placeholder="sigcap-cd5c"
+                disabled={!transport}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="wifi-tx">TX Power: {txPower} dBm {txPower <= 13 ? '(USB-safe)' : '(higher 5V load)'}</label>
+              <input
+                id="wifi-tx"
+                type="range"
+                min={8}
+                max={20}
+                step={1}
+                value={txPower}
+                onChange={(e) => setTxPower(Number(e.target.value))}
+                disabled={!transport}
+              />
+            </div>
+          </div>
+
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--text-secondary)' }}>
+            <input
+              type="checkbox"
+              checked={autoconnect}
+              onChange={(e) => setAutoconnect(e.target.checked)}
+              disabled={!transport}
+            />
+            Auto-connect on boot (TX ≤ 13 dBm recommended when powered via USB to prevent AVDD droop)
+          </label>
+
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button type="submit" className="btn btn-primary btn-lg" disabled={!transport || busy !== null}>
+              {busy === 'save' ? 'SAVING & CONNECTING…' : 'SAVE & CONNECT WI-FI'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-lg"
+              disabled={!transport || busy !== null}
+              onClick={() => handleAction('ap', 'WIFI_AP', () => transport!.startWifiAp())}
+            >
+              START SOFTAP (192.168.4.1)
+            </button>
+            <button
+              type="button"
+              className="btn btn-lg"
+              disabled={!transport || busy !== null}
+              onClick={() => handleAction('off', 'WIFI_OFF', () => transport!.stopWifi())}
+            >
+              RADIO OFF
+            </button>
+            <button
+              type="button"
+              className="btn btn-stop btn-lg"
+              disabled={!transport || busy !== null}
+              onClick={() => handleAction('clear', 'WIFI_CLEAR', () => transport!.clearWifi())}
+            >
+              CLEAR NVS CREDS
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <div className="modal-footer">
+        <button className="btn" onClick={onClose}>CLOSE</button>
+      </div>
+    </div>
+  );
+};
+
+/* ── 3. ADC Ranges & Registers Modal ────────────────────────────────────── */
+
+const AdcModal: React.FC<{
+  transport: SigCapTransport | null;
+  adcRegs: AdcRegsResponse | null;
+  onAdcUpdated: (r: AdcRegsResponse) => void;
+  onLog: ModalsProps['onLog'];
+  onClose: () => void;
+}> = ({ transport, adcRegs, onAdcUpdated, onLog, onClose }) => {
+  const [regs, setRegs] = useState<AdcRegsResponse | null>(adcRegs);
+  const [iRange, setIRange] = useState<number>(adcRegs ? adcRegs.current.range_sel & 0x0f : 4);
+  const [vRange, setVRange] = useState<number>(adcRegs ? adcRegs.voltage.range_sel & 0x0f : 4);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+
+  const refresh = async () => {
+    if (!transport) return;
+    setBusy('refresh');
+    setNotice(null);
+    try {
+      const r = await transport.getAdcRegs();
+      setRegs(r);
+      setIRange(r.current.range_sel & 0x0f);
+      setVRange(r.voltage.range_sel & 0x0f);
+      onAdcUpdated(r);
+    } catch (e) {
+      setNotice({ kind: 'error', text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  useEffect(() => {
+    void refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const applyRanges = async (resetDefaults = false) => {
+    if (!transport) return;
+    setBusy(resetDefaults ? 'reset' : 'apply');
+    setNotice(null);
+    try {
+      const r = await transport.setAdcConfig(
+        resetDefaults ? { reset_defaults: true } : { i_range: iRange, v_range: vRange },
+      );
+      setRegs(r);
+      setIRange(r.current.range_sel & 0x0f);
+      setVRange(r.voltage.range_sel & 0x0f);
+      onAdcUpdated(r);
+      onLog('SYS', 'ok', 'ADC_CFG', `I=${r.current.range_name}, V=${r.voltage.range_name}`);
+      setNotice({ kind: 'ok', text: `Applied ADC ranges: I=${r.current.range_name}, V=${r.voltage.range_name}` });
+    } catch (e) {
+      setNotice({ kind: 'error', text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const runTestPat = async () => {
+    if (!transport) return;
+    setBusy('pat');
+    setNotice(null);
+    try {
+      const res = await transport.runAdcTestPat();
+      onLog(
+        'SYS',
+        res.ok ? 'ok' : 'error',
+        'ADC_PAT',
+        `Pattern check: I=${res.current_ok ? 'PASS' : 'FAIL'}, V=${res.voltage_ok ? 'PASS' : 'FAIL'}`,
+      );
+      setNotice({
+        kind: res.ok ? 'ok' : 'error',
+        text: `ADS8681W Test Patterns — U7 Current: ${res.current_ok ? 'PASS' : 'FAIL'}, U8 Voltage: ${res.voltage_ok ? 'PASS' : 'FAIL'}`,
+      });
+    } catch (e) {
+      setNotice({ kind: 'error', text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="modal-card">
+      <div className="instrument-header">
+        <div className="instrument-title">
+          <span>ADS8681W ADC CONFIGURATION &amp; REGISTERS</span>
+        </div>
+        <div className="instrument-controls">
+          <button className="btn" disabled={busy !== null} onClick={refresh}>REFRESH</button>
+          <button className="btn" onClick={onClose}>✕</button>
+        </div>
+      </div>
+
+      <div className="modal-body">
+        {notice && (
+          <div className={`alert-banner ${notice.kind === 'error' ? 'error' : 'ok'}`}>
+            {notice.text}
+          </div>
+        )}
+
+        <div className="sub-card">
+          <h3>Input Span Selection (Internal 4.096 V Reference)</h3>
+          <div className="form-grid">
+            <div className="field">
+              <label htmlFor="adc-irange">U7 Current Channel (AMC3302)</label>
+              <select
+                id="adc-irange"
+                className="select"
+                value={iRange}
+                onChange={(e) => setIRange(Number(e.target.value))}
+                disabled={!transport}
+              >
+                {ADS8681W_RANGES.map((r) => (
+                  <option key={r.reg} value={r.reg}>{r.label}</option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="adc-vrange">U8 Voltage Channel (AMC3330)</label>
+              <select
+                id="adc-vrange"
+                className="select"
+                value={vRange}
+                onChange={(e) => setVRange(Number(e.target.value))}
+                disabled={!transport}
+              >
+                {ADS8681W_RANGES.map((r) => (
+                  <option key={r.reg} value={r.reg}>{r.label}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              className="btn btn-primary btn-lg"
+              disabled={!transport || busy !== null}
+              onClick={() => applyRanges(false)}
+            >
+              {busy === 'apply' ? 'APPLYING…' : 'APPLY RANGES'}
+            </button>
+            <button
+              className="btn btn-lg"
+              disabled={!transport || busy !== null}
+              onClick={() => applyRanges(true)}
+            >
+              RESET REV A DEFAULTS (±2.56 V)
+            </button>
+            <button
+              className="btn btn-lg"
+              disabled={!transport || busy !== null}
+              onClick={runTestPat}
+            >
+              {busy === 'pat' ? 'TESTING…' : 'RUN TEST PATTERNS'}
+            </button>
+          </div>
+        </div>
+
+        {regs && (
+          <div className="sub-card">
+            <h3>Live Register Dump &amp; AVDD Alarm Health</h3>
+            <table className="kv-table">
+              <thead>
+                <tr>
+                  <td style={{ fontWeight: 600 }}>REGISTER</td>
+                  <td style={{ fontWeight: 600, color: 'var(--metric-current)' }}>U7 CURRENT</td>
+                  <td style={{ fontWeight: 600, color: 'var(--metric-voltage)' }}>U8 VOLTAGE</td>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>RANGE_SEL</td>
+                  <td>{hex4(regs.current.range_sel)} ({regs.current.range_name})</td>
+                  <td>{hex4(regs.voltage.range_sel)} ({regs.voltage.range_name})</td>
+                </tr>
+                <tr>
+                  <td>ALARM_REG</td>
+                  <td>
+                    {hex4(regs.current.alarm)}{' '}
+                    {regs.current.active_vdd_low || regs.current.active_vdd_high
+                      ? '⚠ ACTIVE'
+                      : regs.current.tripped_vdd_low
+                        ? '⚠ TRIPPED'
+                        : 'OK'}
+                  </td>
+                  <td>
+                    {hex4(regs.voltage.alarm)}{' '}
+                    {regs.voltage.active_vdd_low || regs.voltage.active_vdd_high
+                      ? '⚠ ACTIVE'
+                      : regs.voltage.tripped_vdd_low
+                        ? '⚠ TRIPPED'
+                        : 'OK'}
+                  </td>
+                </tr>
+                <tr>
+                  <td>DEVICE_ID</td>
+                  <td>{hex8((regs.current.device_id_hi << 16) | regs.current.device_id_lo)}</td>
+                  <td>{hex8((regs.voltage.device_id_hi << 16) | regs.voltage.device_id_lo)}</td>
+                </tr>
+                <tr>
+                  <td>RST_PWRCTL</td>
+                  <td>{hex4(regs.current.rst_pwrctl)}</td>
+                  <td>{hex4(regs.voltage.rst_pwrctl)}</td>
+                </tr>
+                <tr>
+                  <td>SDI / SDO / DATAOUT</td>
+                  <td>{hex4(regs.current.sdi_ctl)} / {hex4(regs.current.sdo_ctl)} / {hex4(regs.current.dataout_ctl)}</td>
+                  <td>{hex4(regs.voltage.sdi_ctl)} / {hex4(regs.voltage.sdo_ctl)} / {hex4(regs.voltage.dataout_ctl)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <div className="modal-footer">
+        <button className="btn" onClick={onClose}>CLOSE</button>
+      </div>
+    </div>
+  );
+};
+
+/* ── 4. Calibration Modal ───────────────────────────────────────────────── */
+
+const CalModal: React.FC<{
+  transport: SigCapTransport | null;
+  status: DeviceStatus | null;
+  onCalUpdated: (c: CalibrationData) => void;
+  onLog: ModalsProps['onLog'];
+  onClose: () => void;
+}> = ({ transport, status, onCalUpdated, onLog, onClose }) => {
+  const [cal, setCal] = useState<CalibrationData | null>(status?.calibration ?? null);
+  const [spanChan, setSpanChan] = useState<'i' | 'v'>('v');
+  const [refRms, setRefRms] = useState('230.0');
+  const [iZero, setIZero] = useState('');
+  const [iGain, setIGain] = useState('');
+  const [iPol, setIPol] = useState('1');
+  const [vZero, setVZero] = useState('');
+  const [vGain, setVGain] = useState('');
+  const [vPol, setVPol] = useState('1');
+  const [busy, setBusy] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+
+  const syncFields = (c: CalibrationData) => {
+    setCal(c);
+    setIZero(c.i_zero_code.toFixed(2));
+    setIGain(c.i_v_per_a.toFixed(6));
+    setIPol(String(c.i_polarity));
+    setVZero(c.v_zero_code.toFixed(2));
+    setVGain(c.v_v_per_v.toFixed(7));
+    setVPol(String(c.v_polarity));
+  };
+
+  useEffect(() => {
+    if (!transport) return;
+    void (async () => {
+      try {
+        const c = await transport.getCal();
+        syncFields(c);
+        onCalUpdated(c);
+      } catch (e) {
+        setNotice({ kind: 'error', text: e instanceof Error ? e.message : String(e) });
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const runCal = async (tag: string, payload: Record<string, unknown>, label: string) => {
+    if (!transport) return;
+    setBusy(tag);
+    setNotice(null);
+    try {
+      const c = await transport.updateCal(payload);
+      syncFields(c);
+      onCalUpdated(c);
+      onLog('SYS', 'ok', 'CAL', label);
+      setNotice({ kind: 'ok', text: `${label} saved to NVS.` });
+    } catch (e) {
+      setNotice({ kind: 'error', text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="modal-card">
+      <div className="instrument-header">
+        <div className="instrument-title">
+          <span>CHANNEL CALIBRATION (NVS)</span>
+        </div>
+        <button className="btn" onClick={onClose}>✕</button>
+      </div>
+
+      <div className="modal-body">
+        {notice && (
+          <div className={`alert-banner ${notice.kind === 'error' ? 'error' : 'ok'}`}>
+            {notice.text}
+          </div>
+        )}
+
+        {cal && (
+          <div className="alert-banner ok">
+            Status: <strong>{cal.valid ? `NVS CALIBRATED (v${cal.version})` : 'NOMINAL REV A DEFAULTS'}</strong>
+            {' · '}I zero={cal.i_zero_code.toFixed(1)} ({(cal.i_v_per_a * 1000).toFixed(3)} mV/A)
+            {' · '}V zero={cal.v_zero_code.toFixed(1)} ({(cal.v_v_per_v * 1000).toFixed(4)} mV/V)
+          </div>
+        )}
+
+        <div className="card-split">
+          <div className="sub-card">
+            <h3>1. Zero-Offset Calibration</h3>
+            <p className="hint">
+              Ensure the target input is disconnected or shorted to 0 V / 0 A. Samples 2048 pairs on-device and stores the exact mid-scale code.
+            </p>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 'auto' }}>
+              <button
+                className="btn btn-primary"
+                disabled={!transport || busy !== null}
+                onClick={() => runCal('z-both', { action: 'zero', channel: 'both', samples: 2048 }, 'Zero-calibrated Both channels')}
+              >
+                {busy === 'z-both' ? 'MEASURING…' : 'ZERO BOTH'}
+              </button>
+              <button
+                className="btn"
+                disabled={!transport || busy !== null}
+                onClick={() => runCal('z-i', { action: 'zero', channel: 'i', samples: 2048 }, 'Zero-calibrated Current')}
+              >
+                ZERO CURRENT
+              </button>
+              <button
+                className="btn"
+                disabled={!transport || busy !== null}
+                onClick={() => runCal('z-v', { action: 'zero', channel: 'v', samples: 2048 }, 'Zero-calibrated Voltage')}
+              >
+                ZERO VOLTAGE
+              </button>
+            </div>
+          </div>
+
+          <div className="sub-card">
+            <h3>2. AC RMS Span Calibration</h3>
+            <p className="hint">
+              Apply a known AC reference signal measured with a calibrated DMM and store the computed gain constant.
+            </p>
+            <div className="form-grid">
+              <div className="field">
+                <label htmlFor="cal-span-ch">Channel</label>
+                <select
+                  id="cal-span-ch"
+                  className="select"
+                  value={spanChan}
+                  onChange={(e) => setSpanChan(e.target.value as 'i' | 'v')}
+                >
+                  <option value="v">Voltage (Vrms)</option>
+                  <option value="i">Current (Arms)</option>
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor="cal-ref-rms">Reference RMS ({spanChan === 'v' ? 'V' : 'A'})</label>
+                <input
+                  id="cal-ref-rms"
+                  className="input"
+                  value={refRms}
+                  onChange={(e) => setRefRms(e.target.value)}
+                />
+              </div>
+            </div>
+            <button
+              className="btn btn-primary"
+              disabled={!transport || busy !== null || !(Number(refRms) > 0)}
+              onClick={() =>
+                runCal(
+                  'span',
+                  { action: 'span', channel: spanChan, ref_rms: Number(refRms), samples: 4096 },
+                  `Span-calibrated ${spanChan.toUpperCase()} against ${refRms} ${spanChan === 'v' ? 'Vrms' : 'Arms'}`,
+                )
+              }
+            >
+              {busy === 'span' ? 'MEASURING…' : 'CALIBRATE SPAN'}
+            </button>
+          </div>
+        </div>
+
+        <div className="sub-card">
+          <h3>3. Manual Calibration Constants</h3>
+          <div className="form-grid">
+            <div className="field">
+              <label>I Zero Code (counts)</label>
+              <input className="input" value={iZero} onChange={(e) => setIZero(e.target.value)} />
+            </div>
+            <div className="field">
+              <label>V Zero Code (counts)</label>
+              <input className="input" value={vZero} onChange={(e) => setVZero(e.target.value)} />
+            </div>
+            <div className="field">
+              <label>I Gain (V/A at ADC)</label>
+              <input className="input" value={iGain} onChange={(e) => setIGain(e.target.value)} />
+            </div>
+            <div className="field">
+              <label>V Gain (V/V at ADC)</label>
+              <input className="input" value={vGain} onChange={(e) => setVGain(e.target.value)} />
+            </div>
+            <div className="field">
+              <label>I Polarity</label>
+              <select className="select" value={iPol} onChange={(e) => setIPol(e.target.value)}>
+                <option value="1">+1 (Normal)</option>
+                <option value="-1">-1 (Inverted)</option>
+              </select>
+            </div>
+            <div className="field">
+              <label>V Polarity</label>
+              <select className="select" value={vPol} onChange={(e) => setVPol(e.target.value)}>
+                <option value="1">+1 (Normal)</option>
+                <option value="-1">-1 (Inverted)</option>
+              </select>
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              className="btn btn-primary"
+              disabled={!transport || busy !== null}
+              onClick={() =>
+                runCal(
+                  'manual',
+                  {
+                    action: 'set',
+                    i_zero_code: Number(iZero),
+                    i_v_per_a: Number(iGain),
+                    i_polarity: Number(iPol),
+                    v_zero_code: Number(vZero),
+                    v_v_per_v: Number(vGain),
+                    v_polarity: Number(vPol),
+                  },
+                  'Saved manual calibration constants',
+                )
+              }
+            >
+              {busy === 'manual' ? 'SAVING…' : 'SAVE MANUAL CONSTANTS'}
+            </button>
+            <button
+              className="btn btn-stop"
+              disabled={!transport || busy !== null}
+              onClick={() => runCal('reset', { action: 'reset' }, 'Reset calibration to nominal REV A defaults')}
+            >
+              RESET NOMINAL DEFAULTS
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="modal-footer">
+        <button className="btn" onClick={onClose}>CLOSE</button>
+      </div>
+    </div>
+  );
+};
+
+/* ── 5. Diagnostics & Hardware Self-Test Modal ──────────────────────────── */
+
+const DiagModal: React.FC<{
+  transport: SigCapTransport | null;
+  status: DeviceStatus | null;
+  onStatusUpdated: (s: DeviceStatus) => void;
+  onDisconnect: () => Promise<void>;
+  onLog: ModalsProps['onLog'];
+  onClose: () => void;
+}> = ({ transport, status, onStatusUpdated, onDisconnect, onLog, onClose }) => {
+  const [result, setResult] = useState<SelftestSummary | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const runSelfTest = async () => {
+    if (!transport) return;
+    setBusy('test');
+    setError(null);
+    try {
+      const r = await transport.runSelftest();
+      setResult(r);
+      onLog(
+        'SYS',
+        r.failed === 0 ? 'ok' : 'error',
+        'SELFTEST',
+        `${r.passed}/${r.total} PASS, ${r.warned} WARN, ${r.failed} FAIL`,
+      );
+      const s = await transport.getStatus();
+      onStatusUpdated(s);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleReboot = async () => {
+    if (!transport) return;
+    setBusy('reboot');
+    setError(null);
+    try {
+      await transport.reboot();
+      onLog('SYS', 'warn', 'REBOOT', 'Reboot command accepted by ESP32-S3');
+      await onDisconnect();
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="modal-card">
+      <div className="instrument-header">
+        <div className="instrument-title">
+          <span>HARDWARE SELF-TEST &amp; DIAGNOSTICS</span>
+        </div>
+        <button className="btn" onClick={onClose}>✕</button>
+      </div>
+
+      <div className="modal-body">
+        {error && <div className="alert-banner error">{error}</div>}
+
+        <div className="sub-card">
+          <h3>Full Hardware Self-Test Suite (T1–T11)</h3>
+          <p className="hint">
+            Verifies Flash, PSRAM memory integrity, USB/IRM power mux, BOOT pin, both ADS8681W RVS/scratch registers,
+            SDO-1 GPO continuity, 1SDO/Parity/2SDO/DIO-20MHz patterns, and simultaneous capture.
+          </p>
+          {result && (
+            <div className={`alert-banner ${result.failed === 0 ? 'ok' : 'error'}`}>
+              Result: <strong>{result.passed}/{result.total} PASSED</strong> · {result.warned} warned · {result.failed} failed
+            </div>
+          )}
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              className="btn btn-primary btn-lg"
+              disabled={!transport || busy !== null}
+              onClick={runSelfTest}
+            >
+              {busy === 'test' ? 'RUNNING SELF-TEST (~4S)…' : 'RUN HARDWARE SELF-TEST'}
+            </button>
+            <button
+              className="btn btn-stop btn-lg"
+              disabled={!transport || busy !== null}
+              onClick={handleReboot}
+            >
+              {busy === 'reboot' ? 'REBOOTING…' : 'REBOOT ESP32-S3'}
+            </button>
+          </div>
+        </div>
+
+        {status && (
+          <div className="sub-card">
+            <h3>Board Snapshot</h3>
+            <table className="kv-table">
+              <tbody>
+                <tr><td>Board / Module</td><td>{status.board} {status.rev} · {status.module}</td></tr>
+                <tr><td>Firmware / IDF</td><td>v{status.fw_version} · {status.idf_version}</td></tr>
+                <tr><td>MAC / Chip</td><td>{status.mac} · rev {status.chip_rev} @ {status.cpu_mhz} MHz</td></tr>
+                <tr><td>Power Source / Die Temp</td><td>{status.power_source} · {status.temp_c !== undefined ? `${status.temp_c.toFixed(1)} °C` : '—'}</td></tr>
+                <tr><td>Heap / PSRAM Free</td><td>{(status.free_internal_bytes / 1024).toFixed(0)} KB / {(status.free_psram_bytes / 1024).toFixed(0)} KB</td></tr>
+                <tr><td>Last Reset Reason</td><td>{status.reset_reason}</td></tr>
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <div className="modal-footer">
+        <button className="btn" onClick={onClose}>CLOSE</button>
+      </div>
+    </div>
+  );
+};
+
+/* ── 6. About Modal ─────────────────────────────────────────────────────── */
+
+const AboutModal: React.FC<{ onClose: () => void }> = ({ onClose }) => (
+  <div className="modal-card">
+    <div className="instrument-header">
+      <div className="instrument-title">
+        <span>ABOUT SIGCAP WEB WORKBENCH</span>
+      </div>
+      <button className="btn" onClick={onClose}>✕</button>
+    </div>
+
+    <div className="modal-body">
+      <div className="sub-card">
+        <h3>SigCap — Isolated Dual-Channel Power &amp; Signal Capture</h3>
+        <p className="hint">
+          Browser-native bench instrument for the SigCap REV A hardware (ESP32-S3-MINI-1-N4R2 + dual ADS8681W
+          16-bit SAR ADCs + AMC3302/AMC3330 reinforced isolated front-ends). Connects directly over USB WebSerial
+          for provisioning and bench testing, or over Wi-Fi HTTP with Local Network Access for high-speed binary
+          waveform streaming up to 428 kSPS/ch.
+        </p>
+        <table className="kv-table">
+          <tbody>
+            <tr><td>Web App Repo</td><td><a href="https://github.com/MAWoodMain/SigCapSW" target="_blank" rel="noreferrer" style={{ color: 'var(--metric-voltage)' }}>MAWoodMain/SigCapSW</a></td></tr>
+            <tr><td>Firmware Repo</td><td><a href="https://github.com/MAWoodMain/SigCapFW" target="_blank" rel="noreferrer" style={{ color: 'var(--metric-voltage)' }}>MAWoodMain/SigCapFW (v0.2.0+)</a></td></tr>
+            <tr><td>Hardware Repo</td><td><a href="https://github.com/MAWoodMain/SigCapHW" target="_blank" rel="noreferrer" style={{ color: 'var(--metric-voltage)' }}>MAWoodMain/SigCapHW (REV A)</a></td></tr>
+            <tr><td>Aesthetic Inspiration</td><td><a href="https://github.com/T76-org/drpd" target="_blank" rel="noreferrer" style={{ color: 'var(--metric-voltage)' }}>T76-org/drpd</a></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div className="sub-card">
+        <h3>Keyboard Shortcuts</h3>
+        <table className="kv-table">
+          <tbody>
+            <tr><td>Ctrl+K / Cmd+K</td><td>Open Connect USB / Network dialog</td></tr>
+            <tr><td>Space</td><td>Toggle Live Continuous Capture</td></tr>
+            <tr><td>S</td><td>Trigger Single Capture</td></tr>
+            <tr><td>Wheel / Drag / Dbl-Click</td><td>Zoom X / Pan X / Reset Graph Fit</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div className="modal-footer">
+      <button className="btn btn-primary" onClick={onClose}>CLOSE</button>
+    </div>
+  </div>
+);

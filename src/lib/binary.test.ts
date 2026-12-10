@@ -1,0 +1,116 @@
+import { describe, expect, it } from 'vitest';
+import {
+  SIGCAP_BIN_HEADER_BYTES,
+  SIGCAP_BIN_MAGIC,
+  buildDatasetFromBinary,
+  crc32,
+  decodeBase64Frame,
+} from './binary';
+import { computeFft, computeMetrics } from './dsp';
+
+function makeSyntheticBinary(pairs: Array<[number, number]>, rateHz = 100000): Uint8Array {
+  const payload = new Uint8Array(pairs.length * 4);
+  const pdv = new DataView(payload.buffer);
+  pairs.forEach(([ic, vc], idx) => {
+    pdv.setUint16(idx * 4, ic, true);
+    pdv.setUint16(idx * 4 + 2, vc, true);
+  });
+
+  const buf = new Uint8Array(SIGCAP_BIN_HEADER_BYTES + payload.length);
+  const hdv = new DataView(buf.buffer);
+  hdv.setUint32(0, SIGCAP_BIN_MAGIC, true);
+  hdv.setUint16(4, SIGCAP_BIN_HEADER_BYTES, true);
+  hdv.setUint16(6, 1, true);
+  hdv.setUint32(8, pairs.length, true);
+  hdv.setUint32(12, rateHz, true);
+  hdv.setUint32(16, rateHz, true);
+  hdv.setUint32(20, 0, true);
+  hdv.setInt32(24, 0, true);
+  hdv.setUint16(28, 4, true); // +/-2.56V
+  hdv.setUint16(30, 4, true);
+  hdv.setUint8(32, 3); // ll
+  hdv.setUint8(33, 1);
+  hdv.setUint16(34, 1, true);
+  hdv.setFloat32(36, 32768.0, true);
+  hdv.setFloat32(40, 0.0408333333, true);
+  hdv.setFloat32(44, 1.0, true);
+  hdv.setFloat32(48, 32768.0, true);
+  hdv.setFloat32(52, 2.0 / 481.0, true);
+  hdv.setFloat32(56, 1.0, true);
+  hdv.setUint32(60, crc32(payload), true);
+  hdv.setUint32(64, crc32(buf.subarray(0, 64)), true);
+  buf.set(payload, SIGCAP_BIN_HEADER_BYTES);
+  return buf;
+}
+
+describe('binary protocol & CRC-32', () => {
+  it('computes IEEE 802.3 CRC-32 standard vector', () => {
+    const bytes = new TextEncoder().encode('123456789');
+    expect(crc32(bytes)).toBe(0xcbf43926);
+  });
+
+  it('decodes raw 68-byte header + sample pairs with exact engineering scaling', () => {
+    const raw = makeSyntheticBinary([
+      [32768, 32768],
+      [32769, 32769],
+    ]);
+    const ds = buildDatasetFromBinary(raw, { id: 7, source: 'network', transferMs: 12 });
+    expect(ds.crcVerified).toBe(true);
+    expect(ds.header.sampleCount).toBe(2);
+    expect(ds.iAmps[0]).toBeCloseTo(0, 6);
+    expect(ds.vVolts[0]).toBeCloseTo(0, 6);
+    expect(ds.iAmps[1]).toBeCloseTo(0.001913265, 5);
+    expect(ds.vVolts[1]).toBeCloseTo(0.01878906, 5);
+  });
+
+  it('rejects corrupted payload bytes via CRC-32', () => {
+    const raw = makeSyntheticBinary([[32768, 32768]]);
+    raw[SIGCAP_BIN_HEADER_BYTES] ^= 0xff;
+    expect(() => buildDatasetFromBinary(raw, { id: 1, source: 'network', transferMs: 1 })).toThrow(/CRC-32/);
+  });
+
+  it('decodes BEGIN_SIGCAP_B64 framed USB output and ignores stray log lines', () => {
+    const raw = makeSyntheticBinary([
+      [32768, 32768],
+      [40000, 25000],
+    ]);
+    const hdrB64 = btoa(String.fromCharCode(...raw.subarray(0, SIGCAP_BIN_HEADER_BYTES)));
+    const payB64 = btoa(String.fromCharCode(...raw.subarray(SIGCAP_BIN_HEADER_BYTES)));
+    const text = [
+      'I (1234) stray_log: ignore me',
+      'BEGIN_SIGCAP_B64',
+      `HDR:${hdrB64}`,
+      'I (1235) interleaved: ignore me too',
+      `D:${payB64}`,
+      'END_SIGCAP_B64',
+    ].join('\n');
+    const ds = decodeBase64Frame(text, { id: 3, source: 'usb', transferMs: 5 });
+    expect(ds.iCodes[1]).toBe(40000);
+    expect(ds.vCodes[1]).toBe(25000);
+  });
+});
+
+describe('DSP metrics & FFT', () => {
+  it('computes accurate RMS, power, and FFT peak frequency on a 1 kHz sine', () => {
+    const fs = 16000;
+    const n = 1024;
+    const v = new Float64Array(n);
+    const i = new Float64Array(n);
+    const mv = new Float64Array(n);
+    for (let k = 0; k < n; k++) {
+      const s = Math.sin((2 * Math.PI * 1000 * k) / fs);
+      v[k] = 100 * Math.SQRT2 * s;
+      i[k] = 2 * Math.SQRT2 * s;
+      mv[k] = s * 1000;
+    }
+    const m = computeMetrics(v, i, mv, mv, fs);
+    expect(m.vRms).toBeCloseTo(100, 0);
+    expect(m.iRms).toBeCloseTo(2, 1);
+    expect(m.realPowerW).toBeCloseTo(200, 0);
+    expect(m.powerFactor).toBeCloseTo(1, 2);
+
+    const fft = computeFft(v, fs);
+    expect(fft.peakFreqHz).toBeCloseTo(1000, 0);
+    expect(fft.peakMagRms).toBeCloseTo(100, 0);
+  });
+});

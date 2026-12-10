@@ -1,0 +1,210 @@
+import { computeMetrics } from './dsp';
+import {
+  BinaryCaptureHeader,
+  CaptureDataset,
+  TransportKind,
+  rangeSpanVolts,
+} from './types';
+
+export const SIGCAP_BIN_MAGIC = 0x50434753; // "SGCP" LE
+export const SIGCAP_BIN_HEADER_BYTES = 68;
+
+// Precomputed IEEE 802.3 CRC-32 lookup table
+const CRC_TABLE = new Uint32Array(256);
+for (let i = 0; i < 256; i++) {
+  let c = i;
+  for (let b = 0; b < 8; b++) {
+    c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  }
+  CRC_TABLE[i] = c >>> 0;
+}
+
+export function crc32(bytes: Uint8Array, init = 0): number {
+  let crc = (~init) >>> 0;
+  for (let i = 0; i < bytes.length; i++) {
+    crc = (CRC_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8)) >>> 0;
+  }
+  return (~crc) >>> 0;
+}
+
+export function parseBinaryHeader(buf: ArrayBuffer | Uint8Array): BinaryCaptureHeader {
+  const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  if (u8.byteLength < SIGCAP_BIN_HEADER_BYTES) {
+    throw new Error(`Binary capture truncated: ${u8.byteLength} bytes < ${SIGCAP_BIN_HEADER_BYTES}`);
+  }
+  const dv = new DataView(u8.buffer, u8.byteOffset, SIGCAP_BIN_HEADER_BYTES);
+  const magic = dv.getUint32(0, true);
+  if (magic !== SIGCAP_BIN_MAGIC) {
+    throw new Error(`Invalid SigCap magic 0x${magic.toString(16).toUpperCase()}`);
+  }
+  const headerBytes = dv.getUint16(4, true);
+  if (headerBytes !== SIGCAP_BIN_HEADER_BYTES) {
+    throw new Error(`Unsupported header size ${headerBytes}`);
+  }
+
+  const headerCrc32 = dv.getUint32(64, true);
+  const calcHeaderCrc = crc32(u8.subarray(0, 64));
+  if (calcHeaderCrc !== headerCrc32) {
+    throw new Error(
+      `Header CRC-32 mismatch (calc 0x${calcHeaderCrc.toString(16)}, rx 0x${headerCrc32.toString(16)})`,
+    );
+  }
+
+  return {
+    magic,
+    headerBytes,
+    formatVersion: dv.getUint16(6, true),
+    sampleCount: dv.getUint32(8, true),
+    requestedRateHz: dv.getUint32(12, true),
+    achievedRateHz: dv.getUint32(16, true),
+    droppedSamples: dv.getUint32(20, true),
+    ivSkewNs: dv.getInt32(24, true),
+    iRangeReg: dv.getUint16(28, true),
+    vRangeReg: dv.getUint16(30, true),
+    captureMode: dv.getUint8(32),
+    calValid: (dv.getUint8(33) & 1) !== 0,
+    calVersion: dv.getUint16(34, true),
+    iZeroCode: dv.getFloat32(36, true),
+    iVPerA: dv.getFloat32(40, true),
+    iPolarity: dv.getFloat32(44, true),
+    vZeroCode: dv.getFloat32(48, true),
+    vVPerV: dv.getFloat32(52, true),
+    vPolarity: dv.getFloat32(56, true),
+    payloadCrc32: dv.getUint32(60, true),
+    headerCrc32,
+  };
+}
+
+export function buildDatasetFromBinary(
+  raw: ArrayBuffer | Uint8Array,
+  meta: { id: number; source: TransportKind; transferMs: number },
+): CaptureDataset {
+  const u8 = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+  const header = parseBinaryHeader(u8);
+  const expectedPayloadBytes = header.sampleCount * 4;
+  const payload = u8.subarray(SIGCAP_BIN_HEADER_BYTES);
+  if (payload.byteLength !== expectedPayloadBytes) {
+    throw new Error(`Payload size mismatch: got ${payload.byteLength}, expected ${expectedPayloadBytes}`);
+  }
+
+  const calcPayloadCrc = crc32(payload);
+  if (calcPayloadCrc !== header.payloadCrc32) {
+    throw new Error(
+      `Payload CRC-32 mismatch (calc 0x${calcPayloadCrc.toString(16)}, rx 0x${header.payloadCrc32.toString(16)})`,
+    );
+  }
+
+  const n = header.sampleCount;
+  const iCodes = new Uint16Array(n);
+  const vCodes = new Uint16Array(n);
+  const iAmps = new Float64Array(n);
+  const vVolts = new Float64Array(n);
+  const iAdcMv = new Float64Array(n);
+  const vAdcMv = new Float64Array(n);
+
+  const iSpan = rangeSpanVolts(header.iRangeReg);
+  const vSpan = rangeSpanVolts(header.vRangeReg);
+  const iLsb = iSpan / 65536;
+  const vLsb = vSpan / 65536;
+  const iScale = header.iVPerA !== 0 ? header.iPolarity / header.iVPerA : 0;
+  const vScale = header.vVPerV !== 0 ? header.vPolarity / header.vVPerV : 0;
+
+  const dv = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  for (let k = 0; k < n; k++) {
+    const ic = dv.getUint16(k * 4, true);
+    const vc = dv.getUint16(k * 4 + 2, true);
+    iCodes[k] = ic;
+    vCodes[k] = vc;
+    const iSigV = (ic - header.iZeroCode) * iLsb;
+    const vSigV = (vc - header.vZeroCode) * vLsb;
+    iAdcMv[k] = (ic - 32768) * iLsb * 1000;
+    vAdcMv[k] = (vc - 32768) * vLsb * 1000;
+    iAmps[k] = iSigV * iScale;
+    vVolts[k] = vSigV * vScale;
+  }
+
+  const metrics = computeMetrics(vVolts, iAmps, vAdcMv, iAdcMv, header.achievedRateHz || header.requestedRateHz || 1000);
+
+  return {
+    id: meta.id,
+    timestampMs: Date.now(),
+    source: meta.source,
+    transferMs: meta.transferMs,
+    crcVerified: true,
+    header,
+    iCodes,
+    vCodes,
+    iAmps,
+    vVolts,
+    iAdcMv,
+    vAdcMv,
+    metrics,
+  };
+}
+
+function b64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+export function decodeBase64Frame(
+  text: string,
+  meta: { id: number; source: TransportKind; transferMs: number },
+): CaptureDataset {
+  const lines = text.replace(/\r\n/g, '\n').split('\n').map((l) => l.trim());
+  const start = lines.indexOf('BEGIN_SIGCAP_B64');
+  const end = start >= 0 ? lines.indexOf('END_SIGCAP_B64', start + 1) : -1;
+  if (start < 0 || end < 0) {
+    throw new Error('Missing BEGIN_SIGCAP_B64 / END_SIGCAP_B64 frame markers');
+  }
+
+  let hdrBytes: Uint8Array | null = null;
+  const chunks: Uint8Array[] = [];
+  let payloadLen = 0;
+
+  for (let i = start + 1; i < end; i++) {
+    const ln = lines[i];
+    if (ln.startsWith('HDR:')) {
+      hdrBytes = b64ToBytes(ln.slice(4));
+    } else if (ln.startsWith('D:')) {
+      const c = b64ToBytes(ln.slice(2));
+      chunks.push(c);
+      payloadLen += c.byteLength;
+    }
+  }
+
+  if (!hdrBytes || hdrBytes.byteLength !== SIGCAP_BIN_HEADER_BYTES) {
+    throw new Error('Missing or invalid HDR: line in base64 capture');
+  }
+
+  const combined = new Uint8Array(hdrBytes.byteLength + payloadLen);
+  combined.set(hdrBytes, 0);
+  let off = hdrBytes.byteLength;
+  for (const c of chunks) {
+    combined.set(c, off);
+    off += c.byteLength;
+  }
+
+  return buildDatasetFromBinary(combined, meta);
+}
+
+export function datasetToCsv(ds: CaptureDataset): string {
+  const h = ds.header;
+  const lines: string[] = [
+    `# SigCap REV A capture_id=${ds.id} source=${ds.source} samples=${h.sampleCount} req_hz=${h.requestedRateHz} ach_hz=${h.achievedRateHz} skew_ns=${h.ivSkewNs} crc32=0x${h.payloadCrc32.toString(16).toUpperCase()}`,
+    'index,time_us,i_code,v_code,i_amps,v_volts,power_watts',
+  ];
+  const fs = h.achievedRateHz || h.requestedRateHz || 1000;
+  for (let i = 0; i < h.sampleCount; i++) {
+    const tUs = (i / fs) * 1e6;
+    const p = ds.vVolts[i] * ds.iAmps[i];
+    lines.push(
+      `${i},${tUs.toFixed(2)},${ds.iCodes[i]},${ds.vCodes[i]},${ds.iAmps[i].toFixed(6)},${ds.vVolts[i].toFixed(4)},${p.toFixed(4)}`,
+    );
+  }
+  return lines.join('\n') + '\n';
+}
