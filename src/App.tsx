@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BottomDock } from './components/BottomDock';
 import { Modals } from './components/Modals';
 import { TelemetryStrip } from './components/TelemetryStrip';
 import { GraphViewMode, ModalId, TopMenuBar } from './components/TopMenuBar';
 import { WaveformGraph } from './components/WaveformGraph';
 import { datasetToCsv, rollHistoryToCsv } from './lib/binary';
+import { applySoftFilter, describeSoftFilter } from './lib/dsp';
 import {
   DemoTransport,
   HttpNetworkTransport,
@@ -16,10 +17,12 @@ import {
   CalibrationData,
   CaptureDataset,
   CaptureOptions,
+  DEFAULT_SOFT_FILTER,
   DeviceStatus,
   LogEntry,
   RollPoint,
   RollWaveBuffer,
+  SoftFilterConfig,
   TransportKind,
   WifiStatus,
 } from './lib/types';
@@ -63,6 +66,21 @@ const LS_THEME = 'sigcap.theme';
 const LS_CONTRAST = 'sigcap.contrast';
 const LS_COLORBLIND = 'sigcap.colorblind';
 const LS_HOSTS = 'sigcap.recentHosts';
+const LS_FILTER = 'sigcap.filter';
+
+function loadFilterCfg(): SoftFilterConfig {
+  try {
+    const raw = localStorage.getItem(LS_FILTER);
+    if (!raw) return { ...DEFAULT_SOFT_FILTER };
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      return { ...DEFAULT_SOFT_FILTER, ...parsed };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { ...DEFAULT_SOFT_FILTER };
+}
 
 function loadRecentHosts(): string[] {
   try {
@@ -115,6 +133,9 @@ export const App: React.FC = () => {
   const [graphView, setGraphView] = useState<GraphViewMode>('split');
   const [acCoupling, setAcCoupling] = useState(false);
   const [adcMillivolts, setAdcMillivolts] = useState(false);
+  const [filterCfg, setFilterCfg] = useState<SoftFilterConfig>(loadFilterCfg);
+  const filterCfgRef = useRef(filterCfg);
+  filterCfgRef.current = filterCfg;
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [activeModal, setActiveModal] = useState<ModalId>('none');
 
@@ -151,6 +172,21 @@ export const App: React.FC = () => {
       setLogs((prev) => [entry, ...prev].slice(0, 250));
     },
     [],
+  );
+
+  // Persist DSP soft filter settings
+  useEffect(() => {
+    try {
+      localStorage.setItem(LS_FILTER, JSON.stringify(filterCfg));
+    } catch {
+      // ignore
+    }
+  }, [filterCfg]);
+
+  // Derived filtered dataset (raw `dataset` stays untouched so toggling FLT works live on frozen captures)
+  const displayDataset = useMemo(
+    () => (dataset ? applySoftFilter(dataset, filterCfg) : null),
+    [dataset, filterCfg],
   );
 
   // Sync theme attributes to <html>
@@ -223,8 +259,9 @@ export const App: React.FC = () => {
       setBusyCapture(true);
       try {
         const opts = overrideOpts ?? captureOptsRef.current;
-        const ds = await t.capture(opts);
-        setDataset(ds);
+        const rawDs = await t.capture(opts);
+        setDataset(rawDs);
+        const ds = applySoftFilter(rawDs, filterCfgRef.current);
 
         const now = ds.timestampMs || Date.now();
         const pt: RollPoint = {
@@ -402,17 +439,17 @@ export const App: React.FC = () => {
       addLog('SYS', 'ok', 'EXPORT', `Exported rolling history CSV (${rollHistory.length} pts)`);
       return;
     }
-    if (!dataset) return;
-    const csv = datasetToCsv(dataset);
+    if (!displayDataset) return;
+    const csv = datasetToCsv(displayDataset);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `sigcap_capture_${dataset.id}.csv`;
+    a.download = `sigcap_capture_${displayDataset.id}${filterCfg.enabled ? '_filtered' : ''}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-    addLog('SYS', 'ok', 'EXPORT', `Exported sigcap_capture_${dataset.id}.csv (${dataset.header.sampleCount} rows)`);
-  }, [addLog, dataset, graphView, rollHistory]);
+    addLog('SYS', 'ok', 'EXPORT', `Exported sigcap_capture_${displayDataset.id}.csv (${displayDataset.header.sampleCount} rows)`);
+  }, [addLog, displayDataset, filterCfg.enabled, graphView, rollHistory]);
 
   const handleSetGraphView = useCallback(
     (nextView: GraphViewMode) => {
@@ -494,6 +531,14 @@ export const App: React.FC = () => {
     setStatus((prev) => (prev ? { ...prev, calibration: c } : prev));
   }, []);
 
+  const activeFsHz = dataset
+    ? dataset.header.achievedRateHz || dataset.header.requestedRateHz || 200000
+    : captureOpts.rate_hz || 200000;
+  const filterSummary = describeSoftFilter(filterCfg, activeFsHz);
+  const toggleFilter = useCallback(() => {
+    setFilterCfg((prev) => ({ ...prev, enabled: !prev.enabled }));
+  }, []);
+
   const themeKey = `${theme}-${highContrast ? 'hc' : 'n'}-${colorblind ? 'cb' : 'std'}`;
 
   return (
@@ -505,6 +550,8 @@ export const App: React.FC = () => {
         graphView={graphView}
         acCoupling={acCoupling}
         adcMillivolts={adcMillivolts}
+        filterEnabled={filterCfg.enabled}
+        filterSummary={filterSummary}
         theme={theme}
         highContrast={highContrast}
         colorblind={colorblind}
@@ -520,6 +567,7 @@ export const App: React.FC = () => {
         onSetGraphView={handleSetGraphView}
         onToggleAc={() => setAcCoupling((v) => !v)}
         onToggleAdcMv={() => setAdcMillivolts((v) => !v)}
+        onToggleFilter={toggleFilter}
         onSetTheme={setTheme}
         onToggleHighContrast={() => setHighContrast((v) => !v)}
         onToggleColorblind={() => setColorblind((v) => !v)}
@@ -531,7 +579,7 @@ export const App: React.FC = () => {
         transportKind={transportKind}
         status={status}
         adcRegs={adcRegs}
-        dataset={dataset}
+        dataset={displayDataset}
         liveRunning={liveRunning}
         adcMillivolts={adcMillivolts}
         onOpenConnect={() => setActiveModal('connect')}
@@ -540,10 +588,11 @@ export const App: React.FC = () => {
 
       <main className="workspace">
         <WaveformGraph
-          dataset={dataset}
+          dataset={displayDataset}
           rollHistory={rollHistory}
           rollWave={rollWave}
           rollHz={rollHz}
+          filterCfg={filterCfg}
           connected={transport !== null}
           liveRunning={liveRunning}
           busy={busyCapture}
@@ -556,6 +605,8 @@ export const App: React.FC = () => {
           onSingleCapture={() => void triggerSingleCapture()}
           onToggleAc={() => setAcCoupling((v) => !v)}
           onToggleAdcMv={() => setAdcMillivolts((v) => !v)}
+          onToggleFilter={toggleFilter}
+          onOpenFilter={() => setActiveModal('filter')}
           onExportCsv={handleExportCsv}
           onClearRoll={handleClearRoll}
           onOpenConnect={() => setActiveModal('connect')}
@@ -590,6 +641,10 @@ export const App: React.FC = () => {
         transportKind={transportKind}
         status={status}
         adcRegs={adcRegs}
+        rawDataset={dataset}
+        filteredDataset={displayDataset}
+        filterCfg={filterCfg}
+        onChangeFilterCfg={setFilterCfg}
         recentHosts={recentHosts}
         onConnectUsb={connectUsb}
         onConnectNetwork={connectNetwork}

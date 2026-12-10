@@ -1,11 +1,18 @@
 import React, { useEffect, useState } from 'react';
+import { describeSoftFilter, foldAliasFreq, resolveActiveFilterFreqs } from '../lib/dsp';
 import { isWebSerialSupported, SigCapTransport } from '../lib/transport';
 import {
   AdcRegsResponse,
   ADS8681W_RANGES,
+  AMC3302_CHOPPER_HZ,
+  AMC3330_CHOPPER_HZ,
   CalibrationData,
+  CaptureDataset,
+  DEFAULT_SOFT_FILTER,
   DeviceStatus,
+  FilterTarget,
   SelftestSummary,
+  SoftFilterConfig,
   TransportKind,
   WifiNetwork,
   WifiStatus,
@@ -19,6 +26,10 @@ interface ModalsProps {
   transportKind: TransportKind;
   status: DeviceStatus | null;
   adcRegs: AdcRegsResponse | null;
+  rawDataset: CaptureDataset | null;
+  filteredDataset: CaptureDataset | null;
+  filterCfg: SoftFilterConfig;
+  onChangeFilterCfg: (next: SoftFilterConfig) => void;
   recentHosts: string[];
   onConnectUsb: (allPorts: boolean) => Promise<void>;
   onConnectNetwork: (host: string) => Promise<void>;
@@ -53,6 +64,10 @@ export const Modals: React.FC<ModalsProps> = ({
   transportKind,
   status,
   adcRegs,
+  rawDataset,
+  filteredDataset,
+  filterCfg,
+  onChangeFilterCfg,
   recentHosts,
   onConnectUsb,
   onConnectNetwork,
@@ -121,6 +136,15 @@ export const Modals: React.FC<ModalsProps> = ({
           status={status}
           onCalUpdated={onCalUpdated}
           onLog={onLog}
+          onClose={onClose}
+        />
+      )}
+      {activeModal === 'filter' && (
+        <FilterModal
+          filterCfg={filterCfg}
+          onChange={onChangeFilterCfg}
+          rawDataset={rawDataset}
+          filteredDataset={filteredDataset}
           onClose={onClose}
         />
       )}
@@ -1291,3 +1315,299 @@ const AboutModal: React.FC<{ onClose: () => void }> = ({ onClose }) => (
     </div>
   </div>
 );
+
+/* ── 7. DSP Soft Filter Modal (Chopper Notch + Butterworth LPF) ─────────── */
+
+const FilterModal: React.FC<{
+  filterCfg: SoftFilterConfig;
+  onChange: (next: SoftFilterConfig) => void;
+  rawDataset: CaptureDataset | null;
+  filteredDataset: CaptureDataset | null;
+  onClose: () => void;
+}> = ({ filterCfg, onChange, rawDataset, filteredDataset, onClose }) => {
+  const fsHz = rawDataset
+    ? rawDataset.header.achievedRateHz || rawDataset.header.requestedRateHz || 200000
+    : 200000;
+  const resolved = resolveActiveFilterFreqs(filterCfg, fsHz);
+  const foldedV = foldAliasFreq(AMC3330_CHOPPER_HZ, fsHz);
+  const foldedI = foldAliasFreq(AMC3302_CHOPPER_HZ, fsHz);
+
+  const patch = (p: Partial<SoftFilterConfig>) => onChange({ ...filterCfg, ...p });
+
+  const vRawUv = rawDataset?.metrics.vAdcNoiseUv ?? 0;
+  const vFltUv = filteredDataset?.metrics.vAdcNoiseUv ?? 0;
+  const iRawUv = rawDataset?.metrics.iAdcNoiseUv ?? 0;
+  const iFltUv = filteredDataset?.metrics.iAdcNoiseUv ?? 0;
+  const vDbDrop = vRawUv > 0 && vFltUv > 0 ? 20 * Math.log10(vFltUv / vRawUv) : 0;
+  const iDbDrop = iRawUv > 0 && iFltUv > 0 ? 20 * Math.log10(iFltUv / iRawUv) : 0;
+
+  return (
+    <div className="modal-card">
+      <div className="instrument-header">
+        <div className="instrument-title">
+          <span>DSP SOFT FILTER — CHOPPER NOTCH &amp; ZERO-PHASE LPF</span>
+        </div>
+        <button className="btn" onClick={onClose}>✕</button>
+      </div>
+
+      <div className="modal-body">
+        <div className="sub-card">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={filterCfg.enabled}
+                onChange={(e) => patch({ enabled: e.target.checked })}
+              />
+              Enable Zero-Phase Soft Filter ({describeSoftFilter(filterCfg, fsHz)})
+            </label>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>APPLY TO</span>
+              <select
+                className="select"
+                style={{ height: 24, fontSize: 11.5 }}
+                value={filterCfg.target}
+                onChange={(e) => patch({ target: e.target.value as FilterTarget })}
+              >
+                <option value="both">Both V &amp; I</option>
+                <option value="v">Voltage (U8) Only</option>
+                <option value="i">Current (U7) Only</option>
+              </select>
+            </div>
+          </div>
+
+          <p className="hint">
+            Uses forward-backward zero-phase (<code>filtfilt</code>) biquads so Voltage and Current maintain exact
+            0° relative phase shift (preserving Real Power &amp; Power Factor) and 0 V DC offset error. Changes preview live.
+          </p>
+
+          {rawDataset && filteredDataset && (
+            <div className={`alert-banner ${filterCfg.enabled ? 'ok' : ''}`}>
+              <strong>Live Noise Preview (@ {(fsHz / 1000).toFixed(1)} kSPS):</strong>{' '}
+              U8 Voltage: <code>{vRawUv.toFixed(0)} µVrms</code> →{' '}
+              <code>{vFltUv.toFixed(0)} µVrms</code> ({vDbDrop.toFixed(1)} dB) ·{' '}
+              U7 Current: <code>{iRawUv.toFixed(0)} µVrms</code> →{' '}
+              <code>{iFltUv.toFixed(0)} µVrms</code> ({iDbDrop.toFixed(1)} dB)
+            </div>
+          )}
+
+          {/* Quick presets */}
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn"
+              onClick={() =>
+                onChange({
+                  ...filterCfg,
+                  enabled: true,
+                  target: 'both',
+                  notchEnabled: true,
+                  notchFreqHz: 30600,
+                  notch2Enabled: false,
+                  notchQ: 10,
+                  autoAliasChopper: false,
+                  lpfEnabled: false,
+                })
+              }
+            >
+              Notch 30.6 kHz Only
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() =>
+                onChange({
+                  ...filterCfg,
+                  enabled: true,
+                  target: 'both',
+                  notchEnabled: true,
+                  notchFreqHz: 30600,
+                  notch2Enabled: true,
+                  notch2FreqHz: 18800,
+                  notchQ: 10,
+                  autoAliasChopper: false,
+                  lpfEnabled: false,
+                })
+              }
+            >
+              Dual Chopper Notch (30.6 + 18.8 kHz)
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() =>
+                onChange({
+                  ...filterCfg,
+                  enabled: true,
+                  target: 'both',
+                  notchEnabled: true,
+                  notchFreqHz: 30600,
+                  notch2Enabled: true,
+                  notch2FreqHz: 18800,
+                  notchQ: 10,
+                  autoAliasChopper: false,
+                  lpfEnabled: true,
+                  lpfCutoffHz: 10000,
+                })
+              }
+            >
+              Mains Clean (10 kHz LPF + Dual Notch)
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() =>
+                onChange({
+                  ...filterCfg,
+                  enabled: true,
+                  target: 'both',
+                  notchEnabled: false,
+                  notch2Enabled: false,
+                  lpfEnabled: true,
+                  lpfCutoffHz: 2500,
+                })
+              }
+            >
+              Low-Noise Mains / DC (2.5 kHz LPF)
+            </button>
+          </div>
+        </div>
+
+        <div className="card-split">
+          {/* Chopper Notch Section */}
+          <div className="sub-card">
+            <h3>Chopper Notch Biquads (Zero-Phase)</h3>
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
+              <input
+                type="checkbox"
+                checked={filterCfg.notchEnabled}
+                onChange={(e) => patch({ notchEnabled: e.target.checked })}
+              />
+              Primary Notch (U8 AMC3330 ~30.6 kHz)
+            </label>
+            <div className="field">
+              <label htmlFor="flt-n1">Primary Notch Frequency (Hz)</label>
+              <input
+                id="flt-n1"
+                type="number"
+                className="input"
+                min={50}
+                max={200000}
+                step={100}
+                disabled={!filterCfg.notchEnabled || filterCfg.autoAliasChopper}
+                value={filterCfg.autoAliasChopper ? Math.round(foldedV) : filterCfg.notchFreqHz}
+                onChange={(e) => patch({ notchFreqHz: Math.max(50, Number(e.target.value) || 30600) })}
+              />
+            </div>
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
+              <input
+                type="checkbox"
+                checked={filterCfg.notch2Enabled}
+                onChange={(e) => patch({ notch2Enabled: e.target.checked })}
+              />
+              Secondary Notch (U7 AMC3302 ~18.8 kHz)
+            </label>
+            <div className="field">
+              <label htmlFor="flt-n2">Secondary Notch Frequency (Hz)</label>
+              <input
+                id="flt-n2"
+                type="number"
+                className="input"
+                min={50}
+                max={200000}
+                step={100}
+                disabled={!filterCfg.notch2Enabled || filterCfg.autoAliasChopper}
+                value={filterCfg.autoAliasChopper ? Math.round(foldedI) : filterCfg.notch2FreqHz}
+                onChange={(e) => patch({ notch2FreqHz: Math.max(50, Number(e.target.value) || 18800) })}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="flt-q">
+                Notch Q Factor: {filterCfg.notchQ.toFixed(1)}{' '}
+                (BW ≈ {((resolved.notch1Hz ?? filterCfg.notchFreqHz) / filterCfg.notchQ / 1000).toFixed(2)} kHz)
+              </label>
+              <input
+                id="flt-q"
+                type="range"
+                min={2}
+                max={30}
+                step={0.5}
+                value={filterCfg.notchQ}
+                onChange={(e) => patch({ notchQ: Number(e.target.value) })}
+              />
+            </div>
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5, color: 'var(--text-secondary)' }}>
+              <input
+                type="checkbox"
+                checked={filterCfg.autoAliasChopper}
+                onChange={(e) => patch({ autoAliasChopper: e.target.checked })}
+              />
+              Auto-fold AMC3330/3302 aliases ({(foldedV / 1000).toFixed(2)} / {(foldedI / 1000).toFixed(2)} kHz @ {(fsHz / 1000).toFixed(0)} kSPS)
+            </label>
+          </div>
+
+          {/* Low-Pass Section */}
+          <div className="sub-card">
+            <h3>4th-Order Zero-Phase Butterworth LPF</h3>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
+              <input
+                type="checkbox"
+                checked={filterCfg.lpfEnabled}
+                onChange={(e) => patch({ lpfEnabled: e.target.checked })}
+              />
+              Enable Low-Pass Filter (−24 dB/oct)
+            </label>
+
+            <div className="field">
+              <label htmlFor="flt-lpf">Cutoff Frequency (−3 dB, Hz)</label>
+              <input
+                id="flt-lpf"
+                type="number"
+                className="input"
+                min={50}
+                max={200000}
+                step={250}
+                disabled={!filterCfg.lpfEnabled}
+                value={filterCfg.lpfCutoffHz}
+                onChange={(e) => patch({ lpfCutoffHz: Math.max(50, Number(e.target.value) || 10000) })}
+              />
+            </div>
+
+            <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+              {[1000, 2500, 5000, 10000, 15000, 20000].map((hz) => (
+                <button
+                  key={hz}
+                  type="button"
+                  className={`btn ${filterCfg.lpfEnabled && filterCfg.lpfCutoffHz === hz ? 'btn-active' : ''}`}
+                  onClick={() => patch({ lpfEnabled: true, lpfCutoffHz: hz })}
+                >
+                  {hz >= 1000 ? `${hz / 1000} kHz` : `${hz} Hz`}
+                </button>
+              ))}
+            </div>
+
+            <p className="hint" style={{ marginTop: 'auto' }}>
+              A 10 kHz LPF preserves harmonics up to the 200th (50 Hz mains) while crushing both 18.8 kHz and 30.6 kHz
+              chopper spurs and broadband ADC noise. Stages above Nyquist (<code>{(fsHz / 2000).toFixed(1)} kHz</code>) are automatically bypassed.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div className="modal-footer">
+        <button
+          className="btn"
+          style={{ marginRight: 'auto' }}
+          onClick={() => onChange({ ...DEFAULT_SOFT_FILTER })}
+        >
+          RESET DEFAULTS
+        </button>
+        <button className="btn btn-primary" onClick={onClose}>DONE</button>
+      </div>
+    </div>
+  );
+};

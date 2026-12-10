@@ -198,6 +198,37 @@ export interface RollWaveBuffer {
   sampleRateHz: number;
 }
 
+export type FilterTarget = 'both' | 'v' | 'i';
+
+export interface SoftFilterConfig {
+  enabled: boolean;
+  target: FilterTarget;
+  notchEnabled: boolean;
+  notchFreqHz: number;
+  notch2Enabled: boolean;
+  notch2FreqHz: number;
+  notchQ: number;
+  autoAliasChopper: boolean;
+  lpfEnabled: boolean;
+  lpfCutoffHz: number;
+}
+
+export const AMC3330_CHOPPER_HZ = 630600;
+export const AMC3302_CHOPPER_HZ = 618800;
+
+export const DEFAULT_SOFT_FILTER: SoftFilterConfig = {
+  enabled: false,
+  target: 'both',
+  notchEnabled: true,
+  notchFreqHz: 30600,
+  notch2Enabled: true,
+  notch2FreqHz: 18800,
+  notchQ: 10,
+  autoAliasChopper: false,
+  lpfEnabled: false,
+  lpfCutoffHz: 10000,
+};
+
 export interface SelftestSummary {
   ok: boolean;
   total: number;

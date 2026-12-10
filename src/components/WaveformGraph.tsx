@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { computeFft } from '../lib/dsp';
-import { CaptureDataset, RollPoint, RollWaveBuffer } from '../lib/types';
+import { computeFft, describeSoftFilter, resolveActiveFilterFreqs } from '../lib/dsp';
+import { CaptureDataset, RollPoint, RollWaveBuffer, SoftFilterConfig } from '../lib/types';
 import { GraphViewMode } from './TopMenuBar';
 
 interface WaveformGraphProps {
@@ -8,6 +8,7 @@ interface WaveformGraphProps {
   rollHistory: RollPoint[];
   rollWave: RollWaveBuffer | null;
   rollHz: number;
+  filterCfg: SoftFilterConfig;
   connected: boolean;
   liveRunning: boolean;
   busy: boolean;
@@ -20,6 +21,8 @@ interface WaveformGraphProps {
   onSingleCapture: () => void;
   onToggleAc: () => void;
   onToggleAdcMv: () => void;
+  onToggleFilter: () => void;
+  onOpenFilter: () => void;
   onExportCsv: () => void;
   onClearRoll: () => void;
   onOpenConnect: () => void;
@@ -50,6 +53,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   rollHistory,
   rollWave,
   rollHz,
+  filterCfg,
   connected,
   liveRunning,
   busy,
@@ -62,6 +66,8 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   onSingleCapture,
   onToggleAc,
   onToggleAdcMv,
+  onToggleFilter,
+  onOpenFilter,
   onExportCsv,
   onClearRoll,
   onOpenConnect,
@@ -790,6 +796,34 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         ctx.fillText(useKhz ? `${(f / 1000).toFixed(1)} kHz` : `${f.toFixed(0)} Hz`, x, fftTop + fftH + 4);
       }
 
+      // Active soft-filter frequency markers on FFT plot
+      if (filterCfg.enabled) {
+        const { notch1Hz, notch2Hz, lpfHz } = resolveActiveFilterFreqs(filterCfg, fsHz);
+        const drawFftMarker = (freqHz: number, label: string, color: string) => {
+          const bin = (freqHz * fftV.nFft) / fsHz;
+          if (bin < b0 || bin > b1) return;
+          const x = xOfBin(bin);
+          ctx.save();
+          ctx.strokeStyle = color;
+          ctx.globalAlpha = 0.65;
+          ctx.setLineDash([4, 3]);
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(x, fftTop);
+          ctx.lineTo(x, fftTop + fftH);
+          ctx.stroke();
+          ctx.fillStyle = color;
+          ctx.globalAlpha = 0.9;
+          ctx.textAlign = x > W - padR - 55 ? 'right' : 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillText(label, x + (x > W - padR - 55 ? -4 : 4), fftTop + 5);
+          ctx.restore();
+        };
+        if (notch1Hz !== null) drawFftMarker(notch1Hz, `N1 ${(notch1Hz / 1000).toFixed(1)}k`, colP);
+        if (notch2Hz !== null) drawFftMarker(notch2Hz, `N2 ${(notch2Hz / 1000).toFixed(1)}k`, colP);
+        if (lpfHz !== null) drawFftMarker(lpfHz, `LPF ${(lpfHz / 1000).toFixed(1)}k`, textPrim);
+      }
+
       // Peak badge
       ctx.textAlign = 'right';
       ctx.textBaseline = 'top';
@@ -836,6 +870,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     liveRunning,
     acCoupling,
     adcMillivolts,
+    filterCfg,
     showV,
     showI,
     showP,
@@ -1026,6 +1061,23 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
           <button className={`btn ${adcMillivolts ? 'btn-active' : ''}`} onClick={onToggleAdcMv} title="Toggle engineering units vs raw ADC input mV">
             {adcMillivolts ? 'ADC mV' : 'ENG'}
           </button>
+          <div className="seg-group" role="group" aria-label="DSP Soft Filter">
+            <button
+              className={`seg-btn ${filterCfg.enabled ? 'active' : ''}`}
+              style={{ color: filterCfg.enabled ? 'var(--metric-power)' : undefined }}
+              onClick={onToggleFilter}
+              title={`Toggle DSP soft filter (${describeSoftFilter(filterCfg, fsHz)})`}
+            >
+              {filterCfg.enabled ? 'FLT ON' : 'FLT'}
+            </button>
+            <button
+              className="seg-btn"
+              onClick={onOpenFilter}
+              title="Configure chopper notch & low-pass soft filter"
+            >
+              ⚙
+            </button>
+          </div>
           {(viewMode === 'fft' || viewMode === 'split') && (
             <button className="btn" onClick={() => setFftLog((l) => !l)}>
               {fftLog ? 'dB' : 'LIN'}

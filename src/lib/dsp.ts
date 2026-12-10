@@ -1,4 +1,10 @@
-import { CaptureDataset, CaptureMetrics } from './types';
+import {
+  AMC3302_CHOPPER_HZ,
+  AMC3330_CHOPPER_HZ,
+  CaptureDataset,
+  CaptureMetrics,
+  SoftFilterConfig,
+} from './types';
 
 export function computeMetrics(
   vVolts: Float64Array,
@@ -303,4 +309,198 @@ export function generateDemoDataset(
     vAdcMv,
     metrics,
   };
+}
+
+/* ── Zero-Phase Biquad Software DSP Filters (Chopper Notch + Butterworth LPF) ── */
+
+export interface BiquadCoeffs {
+  b0: number;
+  b1: number;
+  b2: number;
+  a1: number;
+  a2: number;
+}
+
+/**
+ * Fold an analog tone frequency (e.g. AMC3330 630.6 kHz chopper) into [0, fs/2].
+ */
+export function foldAliasFreq(toneHz: number, fsHz: number): number {
+  if (!(fsHz > 0) || !(toneHz > 0)) return 0;
+  const folded = Math.abs(toneHz - Math.round(toneHz / fsHz) * fsHz);
+  return Math.min(folded, fsHz / 2);
+}
+
+export function designNotchBiquad(f0Hz: number, fsHz: number, q: number): BiquadCoeffs | null {
+  if (!(fsHz > 0) || !(f0Hz > 5) || f0Hz >= fsHz * 0.49) return null;
+  const safeQ = Math.max(0.7, Math.min(80, q));
+  const w0 = (2 * Math.PI * f0Hz) / fsHz;
+  const cosW = Math.cos(w0);
+  const alpha = Math.sin(w0) / (2 * safeQ);
+  const a0 = 1 + alpha;
+  return {
+    b0: 1 / a0,
+    b1: (-2 * cosW) / a0,
+    b2: 1 / a0,
+    a1: (-2 * cosW) / a0,
+    a2: (1 - alpha) / a0,
+  };
+}
+
+export function designButterworthLpfBiquad(fcHz: number, fsHz: number): BiquadCoeffs | null {
+  if (!(fsHz > 0) || !(fcHz > 5) || fcHz >= fsHz * 0.48) return null;
+  const w0 = (2 * Math.PI * fcHz) / fsHz;
+  const cosW = Math.cos(w0);
+  const alpha = Math.sin(w0) / (2 * Math.SQRT1_2);
+  const a0 = 1 + alpha;
+  return {
+    b0: ((1 - cosW) * 0.5) / a0,
+    b1: (1 - cosW) / a0,
+    b2: ((1 - cosW) * 0.5) / a0,
+    a1: (-2 * cosW) / a0,
+    a2: (1 - alpha) / a0,
+  };
+}
+
+function runBiquadForward(input: Float64Array, out: Float64Array, c: BiquadCoeffs): void {
+  const { b0, b1, b2, a1, a2 } = c;
+  const x0 = input[0];
+  let z2 = x0 * (b2 - a2);
+  let z1 = x0 * (b1 - a1) + z2;
+  for (let i = 0; i < input.length; i++) {
+    const x = input[i];
+    const y = b0 * x + z1;
+    z1 = b1 * x - a1 * y + z2;
+    z2 = b2 * x - a2 * y;
+    out[i] = y;
+  }
+}
+
+/**
+ * Zero-phase forward-backward biquad filter (filtfilt) with odd-reflection edge padding.
+ * Preserves 0 deg phase alignment between V and I (accurate Real Power & PF) and
+ * doubles filter order (4th-order LPF / deep dual-pass notch).
+ */
+export function filtfiltBiquad(src: Float64Array, c: BiquadCoeffs): Float64Array {
+  const n = src.length;
+  if (n < 6) return src.slice();
+
+  const pad = Math.min(n - 1, 64);
+  const len = n + 2 * pad;
+  const bufA = new Float64Array(len);
+  const bufB = new Float64Array(len);
+
+  // Odd-reflection left pad
+  const xFirst = src[0];
+  for (let i = 0; i < pad; i++) {
+    bufA[i] = 2 * xFirst - src[pad - i];
+  }
+  bufA.set(src, pad);
+  // Odd-reflection right pad
+  const xLast = src[n - 1];
+  for (let i = 0; i < pad; i++) {
+    bufA[pad + n + i] = 2 * xLast - src[n - 2 - i];
+  }
+
+  // Forward pass
+  runBiquadForward(bufA, bufB, c);
+
+  // Reverse in place into bufA
+  for (let i = 0; i < len; i++) {
+    bufA[i] = bufB[len - 1 - i];
+  }
+
+  // Backward pass
+  runBiquadForward(bufA, bufB, c);
+
+  // Reverse back and strip padding
+  const out = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    out[i] = bufB[len - 1 - (pad + i)];
+  }
+  return out;
+}
+
+export function resolveActiveFilterFreqs(
+  cfg: SoftFilterConfig,
+  fsHz: number,
+): { notch1Hz: number | null; notch2Hz: number | null; lpfHz: number | null } {
+  let notch1Hz: number | null = null;
+  let notch2Hz: number | null = null;
+  let lpfHz: number | null = null;
+
+  if (cfg.notchEnabled) {
+    const f1 = cfg.autoAliasChopper ? foldAliasFreq(AMC3330_CHOPPER_HZ, fsHz) : cfg.notchFreqHz;
+    if (f1 > 5 && f1 < fsHz * 0.49) notch1Hz = f1;
+  }
+  if (cfg.notch2Enabled) {
+    const f2 = cfg.autoAliasChopper ? foldAliasFreq(AMC3302_CHOPPER_HZ, fsHz) : cfg.notch2FreqHz;
+    if (f2 > 5 && f2 < fsHz * 0.49) notch2Hz = f2;
+  }
+  if (cfg.lpfEnabled && cfg.lpfCutoffHz > 5 && cfg.lpfCutoffHz < fsHz * 0.48) {
+    lpfHz = cfg.lpfCutoffHz;
+  }
+  return { notch1Hz, notch2Hz, lpfHz };
+}
+
+function applyStages(arr: Float64Array, stages: BiquadCoeffs[]): Float64Array {
+  let cur = arr;
+  for (const c of stages) {
+    cur = filtfiltBiquad(cur, c);
+  }
+  return cur;
+}
+
+/**
+ * Apply configured zero-phase software DSP filters to a CaptureDataset and recompute
+ * all RMS / power / ADC noise metrics without mutating the raw capture.
+ */
+export function applySoftFilter(ds: CaptureDataset, cfg: SoftFilterConfig): CaptureDataset {
+  if (!cfg.enabled) return ds;
+  const fsHz = ds.header.achievedRateHz || ds.header.requestedRateHz || 1000;
+  const { notch1Hz, notch2Hz, lpfHz } = resolveActiveFilterFreqs(cfg, fsHz);
+
+  const stages: BiquadCoeffs[] = [];
+  if (notch1Hz !== null) {
+    const c = designNotchBiquad(notch1Hz, fsHz, cfg.notchQ);
+    if (c) stages.push(c);
+  }
+  if (notch2Hz !== null) {
+    const c = designNotchBiquad(notch2Hz, fsHz, cfg.notchQ);
+    if (c) stages.push(c);
+  }
+  if (lpfHz !== null) {
+    const c = designButterworthLpfBiquad(lpfHz, fsHz);
+    if (c) stages.push(c);
+  }
+
+  if (stages.length === 0) return ds;
+
+  const filtV = cfg.target === 'both' || cfg.target === 'v';
+  const filtI = cfg.target === 'both' || cfg.target === 'i';
+
+  const vVolts = filtV ? applyStages(ds.vVolts, stages) : ds.vVolts;
+  const vAdcMv = filtV ? applyStages(ds.vAdcMv, stages) : ds.vAdcMv;
+  const iAmps = filtI ? applyStages(ds.iAmps, stages) : ds.iAmps;
+  const iAdcMv = filtI ? applyStages(ds.iAdcMv, stages) : ds.iAdcMv;
+
+  const metrics = computeMetrics(vVolts, iAmps, vAdcMv, iAdcMv, fsHz);
+  return {
+    ...ds,
+    vVolts,
+    vAdcMv,
+    iAmps,
+    iAdcMv,
+    metrics,
+  };
+}
+
+export function describeSoftFilter(cfg: SoftFilterConfig, fsHz: number): string {
+  if (!cfg.enabled) return 'Off';
+  const { notch1Hz, notch2Hz, lpfHz } = resolveActiveFilterFreqs(cfg, fsHz);
+  const parts: string[] = [];
+  if (notch1Hz !== null) parts.push(`N1 ${(notch1Hz / 1000).toFixed(1)}k`);
+  if (notch2Hz !== null) parts.push(`N2 ${(notch2Hz / 1000).toFixed(1)}k`);
+  if (lpfHz !== null) parts.push(`LPF ${(lpfHz / 1000).toFixed(1)}k`);
+  if (parts.length === 0) return 'No active stage (<Nyquist)';
+  return parts.join(' + ');
 }

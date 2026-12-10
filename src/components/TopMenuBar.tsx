@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CaptureOptions, TransportKind } from '../lib/types';
 
-export type ModalId = 'none' | 'connect' | 'wifi' | 'adc' | 'cal' | 'diag' | 'about';
+export type ModalId = 'none' | 'connect' | 'wifi' | 'adc' | 'cal' | 'filter' | 'diag' | 'about';
 export type GraphViewMode = 'time' | 'fft' | 'split' | 'roll';
 
 interface TopMenuBarProps {
@@ -11,6 +11,8 @@ interface TopMenuBarProps {
   graphView: GraphViewMode;
   acCoupling: boolean;
   adcMillivolts: boolean;
+  filterEnabled: boolean;
+  filterSummary: string;
   theme: 'dark' | 'light';
   highContrast: boolean;
   colorblind: boolean;
@@ -26,6 +28,7 @@ interface TopMenuBarProps {
   onSetGraphView: (v: GraphViewMode) => void;
   onToggleAc: () => void;
   onToggleAdcMv: () => void;
+  onToggleFilter: () => void;
   onSetTheme: (t: 'dark' | 'light') => void;
   onToggleHighContrast: () => void;
   onToggleColorblind: () => void;
@@ -40,6 +43,8 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
   graphView,
   acCoupling,
   adcMillivolts,
+  filterEnabled,
+  filterSummary,
   theme,
   highContrast,
   colorblind,
@@ -55,6 +60,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
   onSetGraphView,
   onToggleAc,
   onToggleAdcMv,
+  onToggleFilter,
   onSetTheme,
   onToggleHighContrast,
   onToggleColorblind,
@@ -219,6 +225,11 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
               <button className="menu-item" disabled={!connected} onClick={act(() => onOpenModal('cal'))}>
                 <span>Channel Calibration (NVS)…</span>
               </button>
+              <div className="menu-sep" />
+              <button className="menu-item" onClick={act(() => onOpenModal('filter'))}>
+                <span>DSP Soft Filter (Chopper / LPF)…</span>
+                <span className="menu-item-shortcut">{filterEnabled ? 'ON' : 'OFF'}</span>
+              </button>
             </div>
           )}
         </div>
@@ -260,6 +271,12 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                 <span>
                   <span className="menu-item-check">{adcMillivolts ? '✓' : ''}</span>
                   Show Raw ADC Input (mV)
+                </span>
+              </button>
+              <button className="menu-item" onClick={act(onToggleFilter)}>
+                <span>
+                  <span className="menu-item-check">{filterEnabled ? '✓' : ''}</span>
+                  Soft Filter ({filterEnabled ? filterSummary : 'Chopper / LPF'})
                 </span>
               </button>
               <button className="menu-item" onClick={act(onToggleDock)}>

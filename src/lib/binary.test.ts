@@ -7,7 +7,14 @@ import {
   decodeBase64Frame,
   rollHistoryToCsv,
 } from './binary';
-import { computeFft, computeMetrics } from './dsp';
+import {
+  applySoftFilter,
+  computeFft,
+  computeMetrics,
+  foldAliasFreq,
+  generateDemoDataset,
+} from './dsp';
+import { DEFAULT_SOFT_FILTER } from './types';
 
 function makeSyntheticBinary(pairs: Array<[number, number]>, rateHz = 100000): Uint8Array {
   const payload = new Uint8Array(pairs.length * 4);
@@ -150,5 +157,53 @@ describe('DSP metrics & FFT', () => {
     expect(lines).toHaveLength(4);
     expect(lines[1]).toContain('rel_time_s,v_rms,i_rms,real_power_w');
     expect(lines[3]).toContain('0.500,48.0000');
+  });
+
+  it('folds AMC3330/AMC3302 chopper frequencies accurately and suppresses 30.6 kHz spur >40 dB with zero phase shift', () => {
+    expect(foldAliasFreq(630600, 200000)).toBeCloseTo(30600, 1);
+    expect(foldAliasFreq(618800, 200000)).toBeCloseTo(18800, 1);
+
+    const ds = generateDemoDataset(1, 8192, 200000, 0);
+    const rawFftV = computeFft(ds.vVolts, 200000, 8192);
+    const bin306 = Math.round((30600 * 8192) / 200000);
+    const rawSpurDb = rawFftV.magDb[bin306];
+
+    const filtered = applySoftFilter(ds, {
+      ...DEFAULT_SOFT_FILTER,
+      enabled: true,
+      notchEnabled: true,
+      notchFreqHz: 30600,
+      notch2Enabled: true,
+      notch2FreqHz: 18800,
+      notchQ: 10,
+      lpfEnabled: false,
+    });
+
+    const filtFftV = computeFft(filtered.vVolts, 200000, 8192);
+    const filtSpurDb = filtFftV.magDb[bin306];
+    expect(rawSpurDb - filtSpurDb).toBeGreaterThan(40);
+    // 50 Hz RMS and Real Power stay intact (<0.5% change)
+    expect(filtered.metrics.vRms).toBeCloseTo(ds.metrics.vRms, 0);
+    expect(Math.abs(filtered.metrics.realPowerW - ds.metrics.realPowerW) / ds.metrics.realPowerW).toBeLessThan(0.005);
+  });
+
+  it('preserves DC level cleanly through zero-phase Butterworth LPF while knocking down 30.6 kHz ripple', () => {
+    const ds = generateDemoDataset(2, 4096, 200000, 0);
+    // Replace voltage with +50 V DC + 30.6 kHz chopper ripple
+    for (let k = 0; k < ds.vVolts.length; k++) {
+      const ripple = 2.0 * Math.sin((2 * Math.PI * 30600 * k) / 200000);
+      ds.vVolts[k] = 50.0 + ripple;
+      ds.vAdcMv[k] = (50.0 + ripple) * (2000 / 481);
+    }
+    const filtered = applySoftFilter(ds, {
+      ...DEFAULT_SOFT_FILTER,
+      enabled: true,
+      notchEnabled: false,
+      notch2Enabled: false,
+      lpfEnabled: true,
+      lpfCutoffHz: 10000,
+    });
+    expect(filtered.metrics.vDc).toBeCloseTo(50.0, 2);
+    expect(filtered.metrics.vAcRms).toBeLessThan(0.05);
   });
 });
