@@ -34,6 +34,16 @@ describe('1-2-5 oscilloscope axis engine', () => {
     expect(ax.max).toBe(60);
     expect(ax.ticks).toEqual([0, 10, 20, 30, 40, 50, 60]);
     expect(ax.ticks.includes(0)).toBe(true);
+
+    // Tiny negative noise (-4 mW) on a 0..1 W signal keeps 0 W anchored at bottom
+    const pAx = computeNiceYAxis(-0.004, 0.7, 'zero', { minHalfSpan: 1.0 });
+    expect(pAx.min).toBe(0);
+    expect(pAx.ticks[0]).toBe(0);
+
+    // Genuine reverse power (-50 W .. +200 W) lifts 0 W onto an exact gridline
+    const revP = computeNiceYAxis(-50, 200, 'zero', { minHalfSpan: 1.0 });
+    expect(revP.min).toBeLessThan(0);
+    expect(revP.ticks).toContain(0);
   });
 
   it('allows 0 off-screen in tight FIT mode while keeping clean 1-2-5 ticks', () => {

@@ -100,6 +100,11 @@ function fitAxisForDivs(
   if (mode === 'zero') {
     if (lo > 0) lo = 0;
     if (hi < 0) hi = 0;
+    // Ignore sub-2% opposite-sign noise around zero (e.g. -3 mW noise on a 0..1 W plot)
+    // so 0 stays cleanly anchored at the baseline instead of shifting to the middle.
+    const refSpan = Math.max(Math.abs(lo), Math.abs(hi), minHalfSpan);
+    if (lo < 0 && -lo < refSpan * 0.025 && hi >= 0) lo = 0;
+    if (hi > 0 && hi < refSpan * 0.025 && lo <= 0) hi = 0;
     if (hi - lo < minHalfSpan) {
       if (lo === 0) hi = minHalfSpan;
       else if (hi === 0) lo = -minHalfSpan;

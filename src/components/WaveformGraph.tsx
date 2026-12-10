@@ -221,8 +221,12 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, W, H);
 
+    const powerAxisActive =
+      !adcMillivolts &&
+      ((viewMode === 'roll' && rollSubMode === 'trend' && rollShowP) ||
+        ((viewMode === 'time' || viewMode === 'split') && showP));
     const padL = 66;
-    const padR = 66;
+    const padR = powerAxisActive && showI ? 132 : 66;
     const pw = W - padL - padR;
     ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
 
@@ -315,13 +319,25 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       top: number,
       height: number,
       ax: AxisScale,
-      side: 'left' | 'right',
+      side: 'left' | 'right' | 'right-outer',
       unit: string,
       color: string,
     ) => {
+      if (side === 'right-outer') {
+        // Subtle vertical divider separating inner Current axis from outer Power axis
+        const sepX = W - 66;
+        ctx.save();
+        ctx.strokeStyle = divider;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(sepX, top);
+        ctx.lineTo(sepX, top + height);
+        ctx.stroke();
+        ctx.restore();
+      }
       ctx.fillStyle = color;
       ctx.textAlign = side === 'left' ? 'right' : 'left';
-      const x = side === 'left' ? padL - 6 : W - padR + 6;
+      const x = side === 'left' ? padL - 6 : side === 'right-outer' ? W - 60 : W - padR + 6;
       const n = ax.ticks.length;
       for (let idx = 0; idx < n; idx++) {
         const val = ax.ticks[idx];
@@ -415,7 +431,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         });
         const pAxis = computeNiceYAxis(pRawMin, pRawMax, yScaleMode === 'lock' ? 'zero' : yScaleMode, {
           forcedDivCount: vAxis.divCount,
-          minHalfSpan: 1.0,
+          minHalfSpan: 0.5,
         });
 
         lastYBoundsRef.current = { vMin: vAxis.min, vMax: vAxis.max, iMin: iAxis.min, iMax: iAxis.max };
@@ -500,22 +516,23 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         ctx.restore();
 
         drawYAxisLabels(plotTop, plotH, vAxis, 'left', vUnit, showV ? colV : textMuted);
-        drawYAxisLabels(plotTop, plotH, iAxis, 'right', iUnit, showI ? colI : textMuted);
+        if (showI) {
+          drawYAxisLabels(plotTop, plotH, iAxis, 'right', iUnit, colI);
+          if (rollShowP && !adcMillivolts) {
+            drawYAxisLabels(plotTop, plotH, pAxis, 'right-outer', 'W', colP);
+          }
+        } else if (rollShowP && !adcMillivolts) {
+          drawYAxisLabels(plotTop, plotH, pAxis, 'right', 'W', colP);
+        } else {
+          drawYAxisLabels(plotTop, plotH, iAxis, 'right', iUnit, textMuted);
+        }
         drawXTickLabels(plotTop, plotH, xItems);
 
-        const latest = pts[pts.length - 1];
-        if (rollShowP && !adcMillivolts && latest) {
-          ctx.textAlign = 'right';
-          ctx.textBaseline = 'top';
-          ctx.fillStyle = colP;
-          ctx.fillText(
-            `P: ${latest.realPowerW.toFixed(1)} W  [${formatAxisTick(pAxis.min, pAxis.step)}..${formatAxisTick(pAxis.max, pAxis.step)} W]`,
-            W - padR - 6,
-            plotTop + 5,
-          );
-        }
-
-        let rollCursor = `Rolling ${rollWindowSec >= 120 ? `${rollWindowSec / 60}m` : `${rollWindowSec}s`} · ${formatAxisTick(vAxis.step, vAxis.step, `${vUnit}/div`)} · ${pts.length} pts`;
+        let rollCursor =
+          `Rolling ${rollWindowSec >= 120 ? `${rollWindowSec / 60}m` : `${rollWindowSec}s`} · ` +
+          `${formatAxisTick(vAxis.step, vAxis.step, `${vUnit}/div`)} · ` +
+          `${formatAxisTick(iAxis.step, iAxis.step, `${iUnit}/div`)}` +
+          `${rollShowP && !adcMillivolts ? ` · ${formatAxisTick(pAxis.step, pAxis.step, 'W/div')}` : ''} · ${pts.length} pts`;
 
         if (hover && hover.yFrac * H >= plotTop && hover.yFrac * H <= plotTop + plotH) {
           const hx = Math.max(padL, Math.min(W - padR, hover.xFrac * W));
@@ -778,18 +795,20 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         ctx.stroke();
       };
 
+      let timePAxis: AxisScale | null = null;
       if (showP && !adcMillivolts) {
         const pArr = new Float64Array(visCount);
         for (let k = 0; k < visCount; k++) {
           pArr[k] = (dataset.vVolts[idx0 + k] - vDc) * (dataset.iAmps[idx0 + k] - iDc);
         }
         const [pMin, pMax] = seriesMinMax(pArr, 0, visCount - 1, 0);
-        const pAxis = computeNiceYAxis(pMin, pMax, yScaleMode === 'lock' ? 'sym' : yScaleMode, {
+        timePAxis = computeNiceYAxis(pMin, pMax, yScaleMode === 'lock' ? 'sym' : yScaleMode, {
           forcedDivCount: vAxis.divCount,
+          minHalfSpan: 0.5,
         });
         ctx.save();
-        ctx.globalAlpha = 0.65;
-        drawTrace(pArr, 0, pAxis, colP, 1.25);
+        ctx.globalAlpha = 0.72;
+        drawTrace(pArr, 0, timePAxis, colP, 1.35);
         ctx.restore();
       }
       if (showV) drawTrace(vSeries, vDc, vAxis, colV, 1.6);
@@ -797,10 +816,23 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       ctx.restore();
 
       drawYAxisLabels(timeTop, timeH, vAxis, 'left', vUnit, showV ? colV : textMuted);
-      drawYAxisLabels(timeTop, timeH, iAxis, 'right', iUnit, showI ? colI : textMuted);
+      if (showI) {
+        drawYAxisLabels(timeTop, timeH, iAxis, 'right', iUnit, colI);
+        if (timePAxis) {
+          drawYAxisLabels(timeTop, timeH, timePAxis, 'right-outer', 'W', colP);
+        }
+      } else if (timePAxis) {
+        drawYAxisLabels(timeTop, timeH, timePAxis, 'right', 'W', colP);
+      } else {
+        drawYAxisLabels(timeTop, timeH, iAxis, 'right', iUnit, textMuted);
+      }
       drawXTickLabels(timeTop, timeH, xItems);
 
-      nextCursor = `${formatAxisTick(vAxis.step, vAxis.step, `${vUnit}/div`)} · ${formatAxisTick(iAxis.step, iAxis.step, `${iUnit}/div`)} · ${formatAxisTick(xTicks.step, xTicks.step, `${tUnit}/div`)}`;
+      nextCursor =
+        `${formatAxisTick(vAxis.step, vAxis.step, `${vUnit}/div`)} · ` +
+        `${formatAxisTick(iAxis.step, iAxis.step, `${iUnit}/div`)}` +
+        `${timePAxis ? ` · ${formatAxisTick(timePAxis.step, timePAxis.step, 'W/div')}` : ''} · ` +
+        `${formatAxisTick(xTicks.step, xTicks.step, `${tUnit}/div`)}`;
 
       if (hover && hover.yFrac * H >= timeTop && hover.yFrac * H <= timeTop + timeH) {
         const hx = Math.max(padL, Math.min(W - padR, hover.xFrac * W));
@@ -1007,10 +1039,18 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     themeKey,
   ]);
 
+  const curPadR =
+    !adcMillivolts &&
+    showI &&
+    ((viewMode === 'roll' && rollSubMode === 'trend' && rollShowP) ||
+      ((viewMode === 'time' || viewMode === 'split') && showP))
+      ? 132
+      : 66;
+
   const handleWheel: React.WheelEventHandler<HTMLCanvasElement> = (e) => {
     e.preventDefault();
     const rect = e.currentTarget.getBoundingClientRect();
-    const frac = Math.max(0, Math.min(1, (e.clientX - rect.left - 66) / Math.max(1, rect.width - 132)));
+    const frac = Math.max(0, Math.min(1, (e.clientX - rect.left - 66) / Math.max(1, rect.width - 66 - curPadR)));
     const factor = e.deltaY < 0 ? 0.72 : 1.38;
     setZoom((z) => {
       const span = z.end - z.start;
@@ -1035,7 +1075,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       yFrac: (e.clientY - rect.top) / rect.height,
     });
     if (dragRef.current) {
-      const dx = (e.clientX - dragRef.current.startX) / Math.max(1, rect.width - 132);
+      const dx = (e.clientX - dragRef.current.startX) / Math.max(1, rect.width - 66 - curPadR);
       const { start, end } = dragRef.current.startZoom;
       const span = end - start;
       let s = start - dx * span;
