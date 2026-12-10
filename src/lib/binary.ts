@@ -2,6 +2,7 @@ import { computeMetrics } from './dsp';
 import {
   BinaryCaptureHeader,
   CaptureDataset,
+  RollPoint,
   TransportKind,
   rangeSpanVolts,
 } from './types';
@@ -204,6 +205,20 @@ export function datasetToCsv(ds: CaptureDataset): string {
     const p = ds.vVolts[i] * ds.iAmps[i];
     lines.push(
       `${i},${tUs.toFixed(2)},${ds.iCodes[i]},${ds.vCodes[i]},${ds.iAmps[i].toFixed(6)},${ds.vVolts[i].toFixed(4)},${p.toFixed(4)}`,
+    );
+  }
+  return lines.join('\n') + '\n';
+}
+
+export function rollHistoryToCsv(points: RollPoint[]): string {
+  const lines: string[] = [
+    `# SigCap REV A rolling_log points=${points.length}`,
+    'timestamp_iso,rel_time_s,v_rms,i_rms,real_power_w,apparent_va,power_factor,freq_hz,v_adc_mv,i_adc_mv,v_noise_uv,i_noise_uv,rtt_ms',
+  ];
+  const t0 = points[0]?.tMs ?? Date.now();
+  for (const p of points) {
+    lines.push(
+      `${new Date(p.tMs).toISOString()},${((p.tMs - t0) / 1000).toFixed(3)},${p.vRms.toFixed(4)},${p.iRms.toFixed(6)},${p.realPowerW.toFixed(4)},${p.apparentPowerVa.toFixed(4)},${p.powerFactor.toFixed(4)},${p.estFreqHz !== null ? p.estFreqHz.toFixed(3) : ''},${p.vAdcMeanMv.toFixed(4)},${p.iAdcMeanMv.toFixed(4)},${p.vAdcNoiseUv.toFixed(2)},${p.iAdcNoiseUv.toFixed(2)},${p.transferMs.toFixed(1)}`,
     );
   }
   return lines.join('\n') + '\n';

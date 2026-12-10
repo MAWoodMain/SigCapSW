@@ -5,6 +5,7 @@ import {
   buildDatasetFromBinary,
   crc32,
   decodeBase64Frame,
+  rollHistoryToCsv,
 } from './binary';
 import { computeFft, computeMetrics } from './dsp';
 
@@ -112,5 +113,42 @@ describe('DSP metrics & FFT', () => {
     const fft = computeFft(v, fs);
     expect(fft.peakFreqHz).toBeCloseTo(1000, 0);
     expect(fft.peakMagRms).toBeCloseTo(100, 0);
+  });
+
+  it('exports rolling strip-chart history as CSV', () => {
+    const csv = rollHistoryToCsv([
+      {
+        tMs: 1700000000000,
+        vRms: 24.5,
+        iRms: 0.01,
+        realPowerW: 0.24,
+        apparentPowerVa: 0.25,
+        powerFactor: 0.96,
+        vAdcMeanMv: 101.8,
+        iAdcMeanMv: 0.4,
+        vAdcNoiseUv: 3500,
+        iAdcNoiseUv: 1800,
+        estFreqHz: null,
+        transferMs: 112.4,
+      },
+      {
+        tMs: 1700000000500,
+        vRms: 48.0,
+        iRms: 0.02,
+        realPowerW: 0.96,
+        apparentPowerVa: 0.96,
+        powerFactor: 1.0,
+        vAdcMeanMv: 199.5,
+        iAdcMeanMv: 0.8,
+        vAdcNoiseUv: 3400,
+        iAdcNoiseUv: 1750,
+        estFreqHz: 50.0,
+        transferMs: 108.1,
+      },
+    ]);
+    const lines = csv.trim().split('\n');
+    expect(lines).toHaveLength(4);
+    expect(lines[1]).toContain('rel_time_s,v_rms,i_rms,real_power_w');
+    expect(lines[3]).toContain('0.500,48.0000');
   });
 });

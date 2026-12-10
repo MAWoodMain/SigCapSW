@@ -168,7 +168,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     value={captureOpts.count}
                     onChange={(e) => onChangeCaptureOpts({ ...captureOpts, count: Number(e.target.value) })}
                   >
-                    {[512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144].map((n) => (
+                    {[256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144].map((n) => (
                       <option key={n} value={n}>{n.toLocaleString()} pairs ({((n * 4) / 1024).toFixed(0)} KiB)</option>
                     ))}
                   </select>
@@ -183,7 +183,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   >
                     <option value={1000}>1 kSPS</option>
                     <option value={5000}>5 kSPS</option>
-                    <option value={10000}>10 kSPS (205 ms @ 2k)</option>
+                    <option value={10000}>10 kSPS (25.6 ms @ 256)</option>
+                    <option value={20000}>20 kSPS (25.6 ms @ 512)</option>
                     <option value={25000}>25 kSPS</option>
                     <option value={50000}>50 kSPS</option>
                     <option value={100000}>100 kSPS</option>
@@ -227,6 +228,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                       value={liveIntervalMs}
                       onChange={(e) => onChangeLiveInterval(Number(e.target.value))}
                     >
+                      <option value={0}>Max (0 ms)</option>
+                      <option value={50}>50 ms</option>
                       <option value={100}>100 ms</option>
                       <option value={250}>250 ms</option>
                       <option value={500}>500 ms</option>

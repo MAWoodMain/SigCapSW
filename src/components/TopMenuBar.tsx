@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { CaptureOptions, TransportKind } from '../lib/types';
 
 export type ModalId = 'none' | 'connect' | 'wifi' | 'adc' | 'cal' | 'diag' | 'about';
-export type GraphViewMode = 'time' | 'fft' | 'split';
+export type GraphViewMode = 'time' | 'fft' | 'split' | 'roll';
 
 interface TopMenuBarProps {
   transportKind: TransportKind;
@@ -21,7 +21,7 @@ interface TopMenuBarProps {
   onStartDemo: () => void;
   onToggleLive: () => void;
   onSingleCapture: () => void;
-  onApplyPreset: (preset: Partial<CaptureOptions>) => void;
+  onApplyPreset: (preset: Partial<CaptureOptions>, opts?: { liveIntervalMs?: number; viewMode?: GraphViewMode; startLive?: boolean }) => void;
   onExportCsv: () => void;
   onSetGraphView: (v: GraphViewMode) => void;
   onToggleAc: () => void;
@@ -158,6 +158,17 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
               <div className="menu-section-label">Presets</div>
               <button
                 className="menu-item"
+                onClick={act(() =>
+                  onApplyPreset(
+                    { count: 512, rate_hz: 20000, mode: 'll', sclk_hz: 20000000 },
+                    { liveIntervalMs: 0, viewMode: 'roll', startLive: true },
+                  ),
+                )}
+              >
+                <span>Fast Rolling (512 pts @ 20 kSPS, Max Hz)</span>
+              </button>
+              <button
+                className="menu-item"
                 onClick={act(() => onApplyPreset({ count: 2048, rate_hz: 10000, mode: 'll', sclk_hz: 20000000 }))}
               >
                 <span>AC Mains (10 kSPS, 205 ms)</span>
@@ -224,11 +235,17 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
           {openMenu === 'display' && (
             <div className="menu-dropdown">
               <div className="menu-section-label">Graph Layout</div>
-              {(['time', 'fft', 'split'] as GraphViewMode[]).map((m) => (
+              {(['time', 'fft', 'split', 'roll'] as GraphViewMode[]).map((m) => (
                 <button key={m} className="menu-item" onClick={act(() => onSetGraphView(m))}>
                   <span>
                     <span className="menu-item-check">{graphView === m ? '✓' : ''}</span>
-                    {m === 'time' ? 'Time-Domain Waveform' : m === 'fft' ? 'FFT Spectrum' : 'Split (Time + FFT)'}
+                    {m === 'time'
+                      ? 'Time-Domain Waveform'
+                      : m === 'fft'
+                        ? 'FFT Spectrum'
+                        : m === 'split'
+                          ? 'Split (Time + FFT)'
+                          : 'Rolling Strip-Chart (Real-Time)'}
                   </span>
                 </button>
               ))}

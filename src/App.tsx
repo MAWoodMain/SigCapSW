@@ -4,7 +4,7 @@ import { Modals } from './components/Modals';
 import { TelemetryStrip } from './components/TelemetryStrip';
 import { GraphViewMode, ModalId, TopMenuBar } from './components/TopMenuBar';
 import { WaveformGraph } from './components/WaveformGraph';
-import { datasetToCsv } from './lib/binary';
+import { datasetToCsv, rollHistoryToCsv } from './lib/binary';
 import {
   DemoTransport,
   HttpNetworkTransport,
@@ -18,9 +18,46 @@ import {
   CaptureOptions,
   DeviceStatus,
   LogEntry,
+  RollPoint,
+  RollWaveBuffer,
   TransportKind,
   WifiStatus,
 } from './lib/types';
+
+const ROLL_MAX_AGE_MS = 5.5 * 60 * 1000;
+const ROLL_MAX_POINTS = 4000;
+const ROLL_WAVE_CAP = 8192;
+
+function appendRollWave(prev: RollWaveBuffer | null, ds: CaptureDataset): RollWaveBuffer {
+  const fs = ds.header.achievedRateHz || ds.header.requestedRateHz || 20000;
+  const nNew = ds.vVolts.length;
+  // Reset tape if sample rate changed significantly (>20%)
+  const sameRate = prev && Math.abs(prev.sampleRateHz - fs) / Math.max(1, fs) < 0.2;
+  const oldLen = sameRate && prev ? prev.length : 0;
+  const total = Math.min(ROLL_WAVE_CAP, oldLen + nNew);
+  const keepOld = Math.max(0, total - nNew);
+  const oldStart = oldLen - keepOld;
+  const newStart = Math.max(0, nNew - total);
+  const takeNew = total - keepOld;
+
+  const vVolts = new Float64Array(total);
+  const iAmps = new Float64Array(total);
+  const vAdcMv = new Float64Array(total);
+  const iAdcMv = new Float64Array(total);
+
+  if (sameRate && prev && keepOld > 0) {
+    vVolts.set(prev.vVolts.subarray(oldStart, oldLen), 0);
+    iAmps.set(prev.iAmps.subarray(oldStart, oldLen), 0);
+    vAdcMv.set(prev.vAdcMv.subarray(oldStart, oldLen), 0);
+    iAdcMv.set(prev.iAdcMv.subarray(oldStart, oldLen), 0);
+  }
+  vVolts.set(ds.vVolts.subarray(newStart, newStart + takeNew), keepOld);
+  iAmps.set(ds.iAmps.subarray(newStart, newStart + takeNew), keepOld);
+  vAdcMv.set(ds.vAdcMv.subarray(newStart, newStart + takeNew), keepOld);
+  iAdcMv.set(ds.iAdcMv.subarray(newStart, newStart + takeNew), keepOld);
+
+  return { vVolts, iAmps, vAdcMv, iAdcMv, length: total, sampleRateHz: fs };
+}
 
 const LS_THEME = 'sigcap.theme';
 const LS_CONTRAST = 'sigcap.contrast';
@@ -53,6 +90,11 @@ export const App: React.FC = () => {
   const [status, setStatus] = useState<DeviceStatus | null>(null);
   const [adcRegs, setAdcRegs] = useState<AdcRegsResponse | null>(null);
   const [dataset, setDataset] = useState<CaptureDataset | null>(null);
+  const [rollHistory, setRollHistory] = useState<RollPoint[]>([]);
+  const [rollWave, setRollWave] = useState<RollWaveBuffer | null>(null);
+  const [rollHz, setRollHz] = useState<number>(0);
+  const recentPktTimesRef = useRef<number[]>([]);
+  const lastCapLogMsRef = useRef<number>(0);
 
   const [captureOpts, setCaptureOpts] = useState<CaptureOptions>({
     count: 4096,
@@ -65,6 +107,8 @@ export const App: React.FC = () => {
 
   const [liveRunning, setLiveRunning] = useState(false);
   const [liveIntervalMs, setLiveIntervalMs] = useState(500);
+  const liveIntervalRef = useRef(liveIntervalMs);
+  liveIntervalRef.current = liveIntervalMs;
   const [busyCapture, setBusyCapture] = useState(false);
   const capturingRef = useRef(false);
 
@@ -155,6 +199,10 @@ export const App: React.FC = () => {
     }
     setStatus(null);
     setAdcRegs(null);
+    setRollHistory([]);
+    setRollWave(null);
+    setRollHz(0);
+    recentPktTimesRef.current = [];
   }, [addLog]);
 
   const refreshDeviceState = useCallback(
@@ -177,15 +225,54 @@ export const App: React.FC = () => {
         const opts = overrideOpts ?? captureOptsRef.current;
         const ds = await t.capture(opts);
         setDataset(ds);
-        const src: LogEntry['source'] =
-          t.kind === 'usb' ? 'USB' : t.kind === 'network' ? 'NET' : 'DEMO';
-        addLog(
-          src,
-          ds.crcVerified ? 'ok' : 'warn',
-          'CAPTURE',
-          `#${ds.id} · ${ds.header.sampleCount} pts @ ${(ds.header.achievedRateHz / 1000).toFixed(1)} kSPS · ` +
-            `${ds.metrics.vRms.toFixed(1)} Vrms / ${ds.metrics.iRms.toFixed(2)} Arms / ${ds.metrics.realPowerW.toFixed(1)} W (${ds.transferMs.toFixed(0)} ms)`,
-        );
+
+        const now = ds.timestampMs || Date.now();
+        const pt: RollPoint = {
+          tMs: now,
+          vRms: ds.metrics.vRms,
+          iRms: ds.metrics.iRms,
+          realPowerW: ds.metrics.realPowerW,
+          apparentPowerVa: ds.metrics.apparentPowerVa,
+          powerFactor: ds.metrics.powerFactor,
+          vAdcMeanMv: ds.metrics.vAdcMeanMv,
+          iAdcMeanMv: ds.metrics.iAdcMeanMv,
+          vAdcNoiseUv: ds.metrics.vAdcNoiseUv,
+          iAdcNoiseUv: ds.metrics.iAdcNoiseUv,
+          estFreqHz: ds.metrics.estFreqHz,
+          transferMs: ds.transferMs,
+        };
+        setRollHistory((prev) => {
+          const cutoff = now - ROLL_MAX_AGE_MS;
+          let drop = 0;
+          while (drop < prev.length && prev[drop].tMs < cutoff) drop++;
+          const base = drop > 0 ? prev.slice(drop) : prev;
+          const next = [...base, pt];
+          return next.length > ROLL_MAX_POINTS ? next.slice(next.length - ROLL_MAX_POINTS) : next;
+        });
+        setRollWave((prev) => appendRollWave(prev, ds));
+
+        const times = recentPktTimesRef.current;
+        times.push(now);
+        const rateCutoff = now - 3000;
+        while (times.length > 0 && times[0] < rateCutoff) times.shift();
+        if (times.length >= 2) {
+          const spanS = (times[times.length - 1] - times[0]) / 1000;
+          setRollHz(spanS > 0.05 ? (times.length - 1) / spanS : 0);
+        }
+
+        const fastMode = liveIntervalRef.current < 150;
+        if (!fastMode || !ds.crcVerified || now - lastCapLogMsRef.current >= 1000) {
+          lastCapLogMsRef.current = now;
+          const src: LogEntry['source'] =
+            t.kind === 'usb' ? 'USB' : t.kind === 'network' ? 'NET' : 'DEMO';
+          addLog(
+            src,
+            ds.crcVerified ? 'ok' : 'warn',
+            'CAPTURE',
+            `#${ds.id} · ${ds.header.sampleCount} pts @ ${(ds.header.achievedRateHz / 1000).toFixed(1)} kSPS · ` +
+              `${ds.metrics.vRms.toFixed(1)} Vrms / ${ds.metrics.iRms.toFixed(2)} Arms / ${ds.metrics.realPowerW.toFixed(1)} W (${ds.transferMs.toFixed(0)} ms)`,
+          );
+        }
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         addLog('CAP', 'error', 'CAP_ERR', msg);
@@ -261,11 +348,12 @@ export const App: React.FC = () => {
       if (cancelled) return;
       await triggerSingleCapture();
       if (!cancelled) {
-        timer = window.setTimeout(tick, Math.max(120, liveIntervalMs));
+        const delay = liveIntervalMs <= 0 ? 0 : Math.max(16, liveIntervalMs);
+        timer = window.setTimeout(tick, delay);
       }
     };
 
-    timer = window.setTimeout(tick, 80);
+    timer = window.setTimeout(tick, liveIntervalMs <= 0 ? 0 : 40);
     return () => {
       cancelled = true;
       if (timer !== undefined) window.clearTimeout(timer);
@@ -302,6 +390,18 @@ export const App: React.FC = () => {
   }, [activeModal, triggerSingleCapture]);
 
   const handleExportCsv = useCallback(() => {
+    if (graphView === 'roll' && rollHistory.length > 0) {
+      const csv = rollHistoryToCsv(rollHistory);
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `sigcap_rolling_${Date.now()}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      addLog('SYS', 'ok', 'EXPORT', `Exported rolling history CSV (${rollHistory.length} pts)`);
+      return;
+    }
     if (!dataset) return;
     const csv = datasetToCsv(dataset);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
@@ -312,15 +412,51 @@ export const App: React.FC = () => {
     a.click();
     URL.revokeObjectURL(url);
     addLog('SYS', 'ok', 'EXPORT', `Exported sigcap_capture_${dataset.id}.csv (${dataset.header.sampleCount} rows)`);
-  }, [addLog, dataset]);
+  }, [addLog, dataset, graphView, rollHistory]);
+
+  const handleSetGraphView = useCallback(
+    (nextView: GraphViewMode) => {
+      setGraphView(nextView);
+      if (nextView === 'roll') {
+        const cur = captureOptsRef.current;
+        if (cur.count > 1024 || liveIntervalRef.current > 50) {
+          setCaptureOpts({ count: 512, rate_hz: 20000, mode: 'll', sclk_hz: 20000000 });
+          setLiveIntervalMs(0);
+          addLog('SYS', 'info', 'ROLL_FAST', 'Switched to low-latency rolling packets (512 pts @ 20 kSPS, Max Hz)');
+        }
+        if (transportRef.current) {
+          setLiveRunning(true);
+        }
+      }
+    },
+    [addLog],
+  );
+
+  const handleClearRoll = useCallback(() => {
+    setRollHistory([]);
+    setRollWave(null);
+    setRollHz(0);
+    recentPktTimesRef.current = [];
+  }, []);
 
   const handleApplyPreset = useCallback(
-    (preset: Partial<CaptureOptions>) => {
+    (
+      preset: Partial<CaptureOptions>,
+      opts?: { liveIntervalMs?: number; viewMode?: GraphViewMode; startLive?: boolean },
+    ) => {
       setCaptureOpts((prev) => {
         const next = { ...prev, ...preset };
-        addLog('SYS', 'info', 'PRESET', `Capture preset: ${next.count} pts @ ${(next.rate_hz / 1000).toFixed(0)} kSPS (${next.mode.toUpperCase()})`);
+        addLog(
+          'SYS',
+          'info',
+          'PRESET',
+          `Capture preset: ${next.count} pts @ ${next.rate_hz ? `${(next.rate_hz / 1000).toFixed(0)} kSPS` : 'MAX'} (${next.mode.toUpperCase()})`,
+        );
         return next;
       });
+      if (opts?.liveIntervalMs !== undefined) setLiveIntervalMs(opts.liveIntervalMs);
+      if (opts?.viewMode) setGraphView(opts.viewMode);
+      if (opts?.startLive && transportRef.current) setLiveRunning(true);
     },
     [addLog],
   );
@@ -373,7 +509,7 @@ export const App: React.FC = () => {
         highContrast={highContrast}
         colorblind={colorblind}
         dockCollapsed={dockCollapsed}
-        hasDataset={dataset !== null}
+        hasDataset={dataset !== null || rollHistory.length > 0}
         onOpenModal={setActiveModal}
         onDisconnect={() => void disconnect()}
         onStartDemo={() => void startDemo()}
@@ -381,7 +517,7 @@ export const App: React.FC = () => {
         onSingleCapture={() => void triggerSingleCapture()}
         onApplyPreset={handleApplyPreset}
         onExportCsv={handleExportCsv}
-        onSetGraphView={setGraphView}
+        onSetGraphView={handleSetGraphView}
         onToggleAc={() => setAcCoupling((v) => !v)}
         onToggleAdcMv={() => setAdcMillivolts((v) => !v)}
         onSetTheme={setTheme}
@@ -405,6 +541,9 @@ export const App: React.FC = () => {
       <main className="workspace">
         <WaveformGraph
           dataset={dataset}
+          rollHistory={rollHistory}
+          rollWave={rollWave}
+          rollHz={rollHz}
           connected={transport !== null}
           liveRunning={liveRunning}
           busy={busyCapture}
@@ -412,12 +551,13 @@ export const App: React.FC = () => {
           acCoupling={acCoupling}
           adcMillivolts={adcMillivolts}
           themeKey={themeKey}
-          onSetViewMode={setGraphView}
+          onSetViewMode={handleSetGraphView}
           onToggleLive={() => setLiveRunning((r) => !r)}
           onSingleCapture={() => void triggerSingleCapture()}
           onToggleAc={() => setAcCoupling((v) => !v)}
           onToggleAdcMv={() => setAdcMillivolts((v) => !v)}
           onExportCsv={handleExportCsv}
+          onClearRoll={handleClearRoll}
           onOpenConnect={() => setActiveModal('connect')}
           onStartDemo={() => void startDemo()}
         />

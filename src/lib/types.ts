@@ -174,6 +174,30 @@ export interface CaptureDataset {
   metrics: CaptureMetrics;
 }
 
+export interface RollPoint {
+  tMs: number;
+  vRms: number;
+  iRms: number;
+  realPowerW: number;
+  apparentPowerVa: number;
+  powerFactor: number;
+  vAdcMeanMv: number;
+  iAdcMeanMv: number;
+  vAdcNoiseUv: number;
+  iAdcNoiseUv: number;
+  estFreqHz: number | null;
+  transferMs: number;
+}
+
+export interface RollWaveBuffer {
+  vVolts: Float64Array;
+  iAmps: Float64Array;
+  vAdcMv: Float64Array;
+  iAdcMv: Float64Array;
+  length: number;
+  sampleRateHz: number;
+}
+
 export interface SelftestSummary {
   ok: boolean;
   total: number;

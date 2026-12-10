@@ -1,10 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { computeFft } from '../lib/dsp';
-import { CaptureDataset } from '../lib/types';
+import { CaptureDataset, RollPoint, RollWaveBuffer } from '../lib/types';
 import { GraphViewMode } from './TopMenuBar';
 
 interface WaveformGraphProps {
   dataset: CaptureDataset | null;
+  rollHistory: RollPoint[];
+  rollWave: RollWaveBuffer | null;
+  rollHz: number;
   connected: boolean;
   liveRunning: boolean;
   busy: boolean;
@@ -18,6 +21,7 @@ interface WaveformGraphProps {
   onToggleAc: () => void;
   onToggleAdcMv: () => void;
   onExportCsv: () => void;
+  onClearRoll: () => void;
   onOpenConnect: () => void;
   onStartDemo: () => void;
 }
@@ -43,6 +47,9 @@ function niceBounds(arr: Float64Array, startIdx: number, endIdx: number, dcOffse
 
 export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   dataset,
+  rollHistory,
+  rollWave,
+  rollHz,
   connected,
   liveRunning,
   busy,
@@ -56,6 +63,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   onToggleAc,
   onToggleAdcMv,
   onExportCsv,
+  onClearRoll,
   onOpenConnect,
   onStartDemo,
 }) => {
@@ -65,11 +73,38 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   const [showV, setShowV] = useState(true);
   const [showI, setShowI] = useState(true);
   const [showP, setShowP] = useState(false);
+  const [rollShowP, setRollShowP] = useState(true);
+  const [rollSubMode, setRollSubMode] = useState<'trend' | 'wave'>('trend');
+  const [rollWindowSec, setRollWindowSec] = useState<10 | 30 | 60 | 300>(30);
+  const [rollClockMs, setRollClockMs] = useState<number>(() => Date.now());
   const [fftLog, setFftLog] = useState(true);
   const [zoom, setZoom] = useState<{ start: number; end: number }>({ start: 0, end: 1 });
   const [hover, setHover] = useState<{ xFrac: number; yFrac: number } | null>(null);
   const [sizeTick, setSizeTick] = useState(0);
   const dragRef = useRef<{ startX: number; startZoom: { start: number; end: number } } | null>(null);
+
+  // Smooth ~30 fps right-to-left clock scroll while live rolling trend is active
+  useEffect(() => {
+    if (viewMode !== 'roll' || rollSubMode !== 'trend' || !liveRunning) return;
+    let rafId = 0;
+    let lastPaint = 0;
+    const step = (ts: number) => {
+      if (ts - lastPaint >= 33) {
+        lastPaint = ts;
+        setRollClockMs(Date.now());
+      }
+      rafId = window.requestAnimationFrame(step);
+    };
+    rafId = window.requestAnimationFrame(step);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [viewMode, rollSubMode, liveRunning]);
+
+  // Keep roll clock synced when new points arrive even if paused/single-shot
+  useEffect(() => {
+    if (rollHistory.length > 0) {
+      setRollClockMs(Math.max(Date.now(), rollHistory[rollHistory.length - 1].tMs));
+    }
+  }, [rollHistory]);
 
   // Reset zoom if dataset sample count changes drastically
   const lastCountRef = useRef<number>(0);
@@ -102,12 +137,12 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   }, [dataset, adcMillivolts]);
 
   const fftV = useMemo(() => {
-    if (!vSeries || viewMode === 'time') return null;
+    if (!vSeries || viewMode === 'time' || viewMode === 'roll') return null;
     return computeFft(vSeries, fsHz, 8192);
   }, [vSeries, fsHz, viewMode]);
 
   const fftI = useMemo(() => {
-    if (!iSeries || viewMode === 'time') return null;
+    if (!iSeries || viewMode === 'time' || viewMode === 'roll') return null;
     return computeFft(iSeries, fsHz, 8192);
   }, [iSeries, fsHz, viewMode]);
 
@@ -175,6 +210,332 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       ctx.strokeRect(padL, top, pw, height);
     };
 
+    const pw = W - padL - padR;
+    ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
+
+    // ── ROLLING STRIP-CHART / WAVEFORM TAPE MODE ──────────────────────
+    if (viewMode === 'roll') {
+      const plotTop = 14;
+      const plotH = H - 38;
+      drawGrid(plotTop, plotH);
+
+      if (rollSubMode === 'trend') {
+        if (rollHistory.length === 0) {
+          setCursorInfo('Rolling strip-chart ready — start LIVE to stream real-time V / I / Power');
+          return;
+        }
+
+        const winMs = rollWindowSec * 1000;
+        const latestT = rollHistory[rollHistory.length - 1].tMs;
+        const tNow = liveRunning ? Math.max(rollClockMs, latestT) : latestT;
+        const tStart = tNow - winMs;
+
+        // Keep visible points plus one anchor point just left of tStart for clean edge entry
+        let firstIdx = 0;
+        for (let i = rollHistory.length - 1; i >= 0; i--) {
+          if (rollHistory[i].tMs < tStart) {
+            firstIdx = i;
+            break;
+          }
+          firstIdx = i;
+        }
+        const pts = rollHistory.slice(firstIdx);
+
+        const getV = (p: RollPoint) => (adcMillivolts ? p.vAdcMeanMv : p.vRms);
+        const getI = (p: RollPoint) => (adcMillivolts ? p.iAdcMeanMv : p.iRms);
+        const getP = (p: RollPoint) => p.realPowerW;
+        const vUnit = adcMillivolts ? 'mV' : 'V';
+        const iUnit = adcMillivolts ? 'mV' : 'A';
+
+        const boundsOf = (fn: (p: RollPoint) => number, minPad: number): [number, number] => {
+          let mn = Infinity;
+          let mx = -Infinity;
+          for (const p of pts) {
+            if (p.tMs < tStart && pts.length > 1) continue;
+            const v = fn(p);
+            if (v < mn) mn = v;
+            if (v > mx) mx = v;
+          }
+          if (!Number.isFinite(mn) || !Number.isFinite(mx)) return [-1, 1];
+          const span = mx - mn;
+          const pad = span > minPad ? span * 0.16 : Math.max(Math.abs(mx) * 0.08, minPad);
+          return [mn - pad, mx + pad];
+        };
+
+        const [vMin, vMax] = boundsOf(getV, adcMillivolts ? 0.5 : 1.0);
+        const [iMin, iMax] = boundsOf(getI, adcMillivolts ? 0.5 : 0.05);
+        const [pMin, pMax] = boundsOf(getP, 1.0);
+
+        const xOfT = (t: number) => padL + ((t - tStart) / winMs) * pw;
+        const yOf = (val: number, mn: number, mx: number) => plotTop + plotH * (1 - (val - mn) / (mx - mn));
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(padL, plotTop, pw, plotH);
+        ctx.clip();
+
+        const drawRollSeries = (
+          fn: (p: RollPoint) => number,
+          mn: number,
+          mx: number,
+          color: string,
+          width: number,
+          fillAlpha: number,
+        ) => {
+          if (pts.length === 0) return;
+          ctx.strokeStyle = color;
+          ctx.lineWidth = width;
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          let firstX = padL;
+          let lastX = padL;
+          let lastY = plotTop + plotH;
+          for (let i = 0; i < pts.length; i++) {
+            const x = xOfT(pts[i].tMs);
+            const y = yOf(fn(pts[i]), mn, mx);
+            if (i === 0) {
+              firstX = x;
+              ctx.moveTo(x, y);
+            } else {
+              ctx.lineTo(x, y);
+            }
+            lastX = x;
+            lastY = y;
+          }
+          ctx.stroke();
+
+          if (fillAlpha > 0 && pts.length > 1) {
+            ctx.save();
+            ctx.lineTo(lastX, plotTop + plotH);
+            ctx.lineTo(firstX, plotTop + plotH);
+            ctx.closePath();
+            ctx.fillStyle = color;
+            ctx.globalAlpha = fillAlpha;
+            ctx.fill();
+            ctx.restore();
+          }
+
+          // Live endpoint dot
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.arc(lastX, lastY, 3.2, 0, Math.PI * 2);
+          ctx.fill();
+        };
+
+        if (rollShowP && !adcMillivolts) drawRollSeries(getP, pMin, pMax, colP, 1.8, 0.07);
+        if (showV) drawRollSeries(getV, vMin, vMax, colV, 2.0, 0.08);
+        if (showI) drawRollSeries(getI, iMin, iMax, colI, 1.9, 0.06);
+
+        ctx.restore();
+
+        // Left Y axis (Voltage)
+        ctx.fillStyle = showV ? colV : textMuted;
+        ctx.textAlign = 'right';
+        for (let j = 0; j <= 4; j++) {
+          const val = vMax - ((vMax - vMin) * j) / 4;
+          const y = plotTop + (plotH * j) / 4;
+          ctx.textBaseline = j === 0 ? 'top' : j === 4 ? 'bottom' : 'middle';
+          ctx.fillText(`${val.toFixed(Math.abs(vMax - vMin) < 10 ? 2 : 1)} ${vUnit}`, padL - 6, y);
+        }
+
+        // Right Y axis (Current)
+        ctx.fillStyle = showI ? colI : textMuted;
+        ctx.textAlign = 'left';
+        for (let j = 0; j <= 4; j++) {
+          const val = iMax - ((iMax - iMin) * j) / 4;
+          const y = plotTop + (plotH * j) / 4;
+          ctx.textBaseline = j === 0 ? 'top' : j === 4 ? 'bottom' : 'middle';
+          ctx.fillText(`${val.toFixed(Math.abs(iMax - iMin) < 5 ? 2 : 1)} ${iUnit}`, W - padR + 6, y);
+        }
+
+        // Bottom rolling time axis (-window ... NOW)
+        ctx.fillStyle = textMuted;
+        ctx.textBaseline = 'top';
+        for (let i = 0; i <= 5; i++) {
+          const frac = i / 5;
+          const x = padL + frac * pw;
+          ctx.textAlign = i === 0 ? 'left' : i === 5 ? 'right' : 'center';
+          const agoSec = rollWindowSec * (1 - frac);
+          const lbl =
+            i === 5
+              ? 'NOW'
+              : rollWindowSec >= 120
+                ? `-${(agoSec / 60).toFixed(1)}m`
+                : `-${agoSec.toFixed(0)}s`;
+          ctx.fillText(lbl, x, plotTop + plotH + 4);
+        }
+
+        // Power range overlay badge when P trace is active
+        const latest = pts[pts.length - 1];
+        if (rollShowP && !adcMillivolts && latest) {
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = colP;
+          ctx.fillText(
+            `P: ${latest.realPowerW.toFixed(1)} W  [${pMin.toFixed(0)}..${pMax.toFixed(0)} W]`,
+            W - padR - 6,
+            plotTop + 5,
+          );
+        }
+
+        let rollCursor = `Rolling ${rollWindowSec >= 120 ? `${rollWindowSec / 60}m` : `${rollWindowSec}s`} window · ${pts.length} pts · Hover to inspect history`;
+
+        if (hover && hover.yFrac * H >= plotTop && hover.yFrac * H <= plotTop + plotH) {
+          const hx = Math.max(padL, Math.min(W - padR, hover.xFrac * W));
+          const targetT = tStart + ((hx - padL) / pw) * winMs;
+          let best = pts[0];
+          let bestDiff = Math.abs(best.tMs - targetT);
+          for (let i = 1; i < pts.length; i++) {
+            const d = Math.abs(pts[i].tMs - targetT);
+            if (d < bestDiff) {
+              best = pts[i];
+              bestDiff = d;
+            }
+          }
+          const bx = Math.max(padL, Math.min(W - padR, xOfT(best.tMs)));
+          ctx.save();
+          ctx.strokeStyle = textPrim;
+          ctx.globalAlpha = 0.45;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(bx, plotTop);
+          ctx.lineTo(bx, plotTop + plotH);
+          ctx.stroke();
+          ctx.restore();
+
+          if (showV) {
+            ctx.fillStyle = colV;
+            ctx.beginPath();
+            ctx.arc(bx, yOf(getV(best), vMin, vMax), 4, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          if (showI) {
+            ctx.fillStyle = colI;
+            ctx.beginPath();
+            ctx.arc(bx, yOf(getI(best), iMin, iMax), 4, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          if (rollShowP && !adcMillivolts) {
+            ctx.fillStyle = colP;
+            ctx.beginPath();
+            ctx.arc(bx, yOf(getP(best), pMin, pMax), 4, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          const ago = Math.max(0, (tNow - best.tMs) / 1000);
+          rollCursor =
+            `-${ago.toFixed(1)}s · V=${getV(best).toFixed(adcMillivolts ? 2 : 1)} ${vUnit} · ` +
+            `I=${getI(best).toFixed(adcMillivolts ? 2 : 3)} ${iUnit} · ` +
+            `P=${best.realPowerW.toFixed(1)} W · PF=${best.powerFactor.toFixed(2)} · ` +
+            `${best.estFreqHz ? `${best.estFreqHz.toFixed(2)} Hz · ` : ''}RTT ${best.transferMs.toFixed(0)} ms`;
+        }
+
+        setCursorInfo(rollCursor);
+        return;
+      }
+
+      // ── ROLLING WAVEFORM TAPE SUB-MODE ──────────────────────────────
+      if (!rollWave || rollWave.length < 2) {
+        setCursorInfo('Rolling waveform tape ready — start LIVE to stream continuous waveforms');
+        return;
+      }
+
+      const wV = adcMillivolts ? rollWave.vAdcMv : rollWave.vVolts;
+      const wI = adcMillivolts ? rollWave.iAdcMv : rollWave.iAmps;
+      const n = rollWave.length;
+      const idx0 = Math.max(0, Math.floor(zoom.start * (n - 1)));
+      const idx1 = Math.min(n - 1, Math.max(idx0 + 1, Math.ceil(zoom.end * (n - 1))));
+      const visCount = idx1 - idx0 + 1;
+
+      const vMean = acCoupling
+        ? (() => {
+            let s = 0;
+            for (let k = idx0; k <= idx1; k++) s += wV[k];
+            return s / visCount;
+          })()
+        : 0;
+      const iMean = acCoupling
+        ? (() => {
+            let s = 0;
+            for (let k = idx0; k <= idx1; k++) s += wI[k];
+            return s / visCount;
+          })()
+        : 0;
+
+      const [vMin, vMax] = niceBounds(wV, idx0, idx1, vMean);
+      const [iMin, iMax] = niceBounds(wI, idx0, idx1, iMean);
+      const yOf = (val: number, mn: number, mx: number) => plotTop + plotH * (1 - (val - mn) / (mx - mn));
+
+      const drawWave = (arr: Float64Array, dc: number, mn: number, mx: number, color: string, lw: number) => {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = lw;
+        ctx.beginPath();
+        if (visCount <= pw * 2) {
+          for (let k = idx0; k <= idx1; k++) {
+            const x = padL + ((k - idx0) / Math.max(1, visCount - 1)) * pw;
+            const y = yOf(arr[k] - dc, mn, mx);
+            if (k === idx0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+        } else {
+          for (let px = 0; px < pw; px++) {
+            const a = idx0 + Math.floor((px / pw) * visCount);
+            const b = Math.min(idx1, idx0 + Math.floor(((px + 1) / pw) * visCount));
+            let lo = Infinity;
+            let hi = -Infinity;
+            for (let k = a; k <= b; k++) {
+              const v = arr[k] - dc;
+              if (v < lo) lo = v;
+              if (v > hi) hi = v;
+            }
+            const x = padL + px + 0.5;
+            ctx.moveTo(x, yOf(hi, mn, mx));
+            ctx.lineTo(x, yOf(lo, mn, mx));
+          }
+        }
+        ctx.stroke();
+      };
+
+      if (showV) drawWave(wV, vMean, vMin, vMax, colV, 1.5);
+      if (showI) drawWave(wI, iMean, iMin, iMax, colI, 1.4);
+
+      const vUnit = adcMillivolts ? 'mV' : 'V';
+      const iUnit = adcMillivolts ? 'mV' : 'A';
+      ctx.fillStyle = showV ? colV : textMuted;
+      ctx.textAlign = 'right';
+      for (let j = 0; j <= 4; j++) {
+        const val = vMax - ((vMax - vMin) * j) / 4;
+        const y = plotTop + (plotH * j) / 4;
+        ctx.textBaseline = j === 0 ? 'top' : j === 4 ? 'bottom' : 'middle';
+        ctx.fillText(`${val.toFixed(Math.abs(vMax - vMin) < 10 ? 2 : 1)} ${vUnit}`, padL - 6, y);
+      }
+      ctx.fillStyle = showI ? colI : textMuted;
+      ctx.textAlign = 'left';
+      for (let j = 0; j <= 4; j++) {
+        const val = iMax - ((iMax - iMin) * j) / 4;
+        const y = plotTop + (plotH * j) / 4;
+        ctx.textBaseline = j === 0 ? 'top' : j === 4 ? 'bottom' : 'middle';
+        ctx.fillText(`${val.toFixed(Math.abs(iMax - iMin) < 5 ? 2 : 1)} ${iUnit}`, W - padR + 6, y);
+      }
+
+      const wFs = rollWave.sampleRateHz || 20000;
+      ctx.fillStyle = textMuted;
+      ctx.textBaseline = 'top';
+      for (let i = 0; i <= 5; i++) {
+        const frac = i / 5;
+        const x = padL + frac * pw;
+        ctx.textAlign = i === 0 ? 'left' : i === 5 ? 'right' : 'center';
+        const samplesFromRight = (idx1 - (idx0 + frac * (idx1 - idx0)));
+        const agoMs = (samplesFromRight / wFs) * 1000;
+        ctx.fillText(i === 5 && zoom.end >= 0.999 ? 'NOW' : `-${agoMs.toFixed(1)} ms`, x, plotTop + plotH + 4);
+      }
+
+      setCursorInfo(
+        `Rolling waveform tape · ${n.toLocaleString()} stitched pts @ ${(wFs / 1000).toFixed(1)} kSPS · Scroll to zoom, drag to pan`,
+      );
+      return;
+    }
+
     if (!dataset || !vSeries || !iSeries) {
       drawGrid(14, H - 36);
       setCursorInfo('No waveform captured yet');
@@ -192,9 +553,6 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     const timeH = viewMode === 'split' ? Math.floor((H - 58) * 0.57) : H - 38;
     const fftTop = viewMode === 'split' ? timeTop + timeH + 28 : 14;
     const fftH = viewMode === 'split' ? H - fftTop - 24 : H - 38;
-
-    const pw = W - padL - padR;
-    ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
 
     let nextCursor = `Window: ${((zoom.end - zoom.start) * 100).toFixed(0)}% · Scroll to zoom, drag to pan, double-click to fit`;
 
@@ -461,7 +819,32 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     }
 
     setCursorInfo(nextCursor);
-  }, [dataset, vSeries, iSeries, fftV, fftI, fsHz, viewMode, acCoupling, adcMillivolts, showV, showI, showP, fftLog, zoom, hover, sizeTick, themeKey]);
+  }, [
+    dataset,
+    vSeries,
+    iSeries,
+    fftV,
+    fftI,
+    fsHz,
+    viewMode,
+    rollHistory,
+    rollWave,
+    rollSubMode,
+    rollWindowSec,
+    rollClockMs,
+    rollShowP,
+    liveRunning,
+    acCoupling,
+    adcMillivolts,
+    showV,
+    showI,
+    showP,
+    fftLog,
+    zoom,
+    hover,
+    sizeTick,
+    themeKey,
+  ]);
 
   const handleWheel: React.WheelEventHandler<HTMLCanvasElement> = (e) => {
     e.preventDefault();
@@ -521,12 +904,27 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       <div className="instrument-header">
         <div className="instrument-title">
           <span>
-            {viewMode === 'time' ? 'REALTIME WAVEFORM' : viewMode === 'fft' ? 'FFT SPECTRUM' : 'WAVEFORM + FFT SPECTRUM'}
+            {viewMode === 'time'
+              ? 'REALTIME WAVEFORM'
+              : viewMode === 'fft'
+                ? 'FFT SPECTRUM'
+                : viewMode === 'roll'
+                  ? rollSubMode === 'trend'
+                    ? 'ROLLING STRIP-CHART'
+                    : 'ROLLING WAVEFORM TAPE'
+                  : 'WAVEFORM + FFT SPECTRUM'}
           </span>
-          {dataset && (
-            <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 400, opacity: 0.7 }}>
-              #{dataset.id} · {dataset.header.sampleCount.toLocaleString()} pts · {(fsHz / 1000).toFixed(1)} kSPS
+          {viewMode === 'roll' ? (
+            <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 400, opacity: 0.75 }}>
+              {rollHz > 0 ? `${rollHz.toFixed(1)} pkt/s` : 'IDLE'}
+              {dataset ? ` · ${dataset.header.sampleCount} pts · ${dataset.transferMs.toFixed(0)} ms RTT` : ''}
             </span>
+          ) : (
+            dataset && (
+              <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 400, opacity: 0.7 }}>
+                #{dataset.id} · {dataset.header.sampleCount.toLocaleString()} pts · {(fsHz / 1000).toFixed(1)} kSPS
+              </span>
+            )
           )}
         </div>
 
@@ -549,7 +947,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
           </button>
 
           <div className="seg-group" role="group" aria-label="Graph view">
-            {(['time', 'fft', 'split'] as GraphViewMode[]).map((m) => (
+            {(['time', 'fft', 'split', 'roll'] as GraphViewMode[]).map((m) => (
               <button
                 key={m}
                 className={`seg-btn ${viewMode === m ? 'active' : ''}`}
@@ -559,6 +957,43 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
               </button>
             ))}
           </div>
+
+          {viewMode === 'roll' && (
+            <>
+              <div className="seg-group" role="group" aria-label="Rolling sub-mode">
+                <button
+                  className={`seg-btn ${rollSubMode === 'trend' ? 'active' : ''}`}
+                  onClick={() => setRollSubMode('trend')}
+                  title="Scroll Vrms / Irms / Power strip-chart"
+                >
+                  TREND
+                </button>
+                <button
+                  className={`seg-btn ${rollSubMode === 'wave' ? 'active' : ''}`}
+                  onClick={() => setRollSubMode('wave')}
+                  title="Scroll continuous stitched raw waveform tape"
+                >
+                  WAVE
+                </button>
+              </div>
+              {rollSubMode === 'trend' && (
+                <div className="seg-group" role="group" aria-label="Rolling window">
+                  {([10, 30, 60, 300] as const).map((sec) => (
+                    <button
+                      key={sec}
+                      className={`seg-btn ${rollWindowSec === sec ? 'active' : ''}`}
+                      onClick={() => setRollWindowSec(sec)}
+                    >
+                      {sec >= 60 ? `${sec / 60}m` : `${sec}s`}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <button className="btn" onClick={onClearRoll} title="Clear rolling history buffer">
+                CLR
+              </button>
+            </>
+          )}
 
           <button
             className={`btn ${showV ? 'btn-active' : ''}`}
@@ -574,30 +1009,41 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
           >
             I
           </button>
-          {viewMode !== 'fft' && (
+          {viewMode !== 'fft' && (viewMode !== 'roll' || rollSubMode === 'trend') && (
             <button
-              className={`btn ${showP ? 'btn-active' : ''}`}
-              style={{ color: showP ? 'var(--metric-power)' : undefined }}
-              onClick={() => setShowP((v) => !v)}
+              className={`btn ${(viewMode === 'roll' ? rollShowP : showP) ? 'btn-active' : ''}`}
+              style={{ color: (viewMode === 'roll' ? rollShowP : showP) ? 'var(--metric-power)' : undefined }}
+              onClick={() => (viewMode === 'roll' ? setRollShowP((v) => !v) : setShowP((v) => !v))}
             >
               P
             </button>
           )}
-          <button className={`btn ${acCoupling ? 'btn-active' : ''}`} onClick={onToggleAc} title="Subtract DC mean">
-            {acCoupling ? 'AC' : 'DC'}
-          </button>
+          {(viewMode !== 'roll' || rollSubMode === 'wave') && (
+            <button className={`btn ${acCoupling ? 'btn-active' : ''}`} onClick={onToggleAc} title="Subtract DC mean">
+              {acCoupling ? 'AC' : 'DC'}
+            </button>
+          )}
           <button className={`btn ${adcMillivolts ? 'btn-active' : ''}`} onClick={onToggleAdcMv} title="Toggle engineering units vs raw ADC input mV">
             {adcMillivolts ? 'ADC mV' : 'ENG'}
           </button>
-          {viewMode !== 'time' && (
+          {(viewMode === 'fft' || viewMode === 'split') && (
             <button className="btn" onClick={() => setFftLog((l) => !l)}>
               {fftLog ? 'dB' : 'LIN'}
             </button>
           )}
-          <button className="btn" onClick={() => zoomStep(0.6)} title="Zoom in">+</button>
-          <button className="btn" onClick={() => zoomStep(1.6)} title="Zoom out">−</button>
-          <button className="btn" onClick={() => setZoom({ start: 0, end: 1 })} title="Reset zoom">FIT</button>
-          <button className="btn" disabled={!dataset} onClick={onExportCsv} title="Download CSV">
+          {(viewMode !== 'roll' || rollSubMode === 'wave') && (
+            <>
+              <button className="btn" onClick={() => zoomStep(0.6)} title="Zoom in">+</button>
+              <button className="btn" onClick={() => zoomStep(1.6)} title="Zoom out">−</button>
+              <button className="btn" onClick={() => setZoom({ start: 0, end: 1 })} title="Reset zoom">FIT</button>
+            </>
+          )}
+          <button
+            className="btn"
+            disabled={viewMode === 'roll' ? rollHistory.length === 0 : !dataset}
+            onClick={onExportCsv}
+            title={viewMode === 'roll' ? 'Download rolling history CSV' : 'Download waveform CSV'}
+          >
             CSV
           </button>
         </div>
@@ -673,9 +1119,11 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         <div className="graph-statusbar">
           <span>{cursorInfo}</span>
           <span>
-            {dataset
-              ? `Transfer ${dataset.transferMs.toFixed(0)} ms · Dropped ${dataset.header.droppedSamples} · CRC 0x${dataset.header.payloadCrc32.toString(16).toUpperCase().padStart(8, '0')}`
-              : 'SigCap REV A · Dual ADS8681W 16-bit SAR'}
+            {viewMode === 'roll'
+              ? `${rollHz > 0 ? `${rollHz.toFixed(1)} pkt/s` : 'Idle'} · ${rollHistory.length} history pts${dataset ? ` · RTT ${dataset.transferMs.toFixed(0)} ms · CRC 0x${dataset.header.payloadCrc32.toString(16).toUpperCase().padStart(8, '0')}` : ''}`
+              : dataset
+                ? `Transfer ${dataset.transferMs.toFixed(0)} ms · Dropped ${dataset.header.droppedSamples} · CRC 0x${dataset.header.payloadCrc32.toString(16).toUpperCase().padStart(8, '0')}`
+                : 'SigCap REV A · Dual ADS8681W 16-bit SAR'}
           </span>
         </div>
       </div>

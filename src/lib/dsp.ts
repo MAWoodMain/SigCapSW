@@ -225,23 +225,31 @@ export function generateDemoDataset(
   const vVPerV = 2.0 / 481.0;
   const lsbV = 5.12 / 65536;
 
+  const loadScale =
+    1.0 +
+    0.16 * Math.sin(phaseOffsetRad * 0.28) +
+    (Math.sin(phaseOffsetRad * 0.09) > 0.65 ? 0.22 : 0);
+  const vScale = 1.0 + 0.006 * Math.cos(phaseOffsetRad * 0.17);
+
   for (let k = 0; k < count; k++) {
     const t = k / fs;
     const w = 2 * Math.PI * 50 * t + phaseOffsetRad;
     // 230 Vrms mains with slight 3rd/5th grid distortion + AMC3330 630.6 kHz chopper ripple
     const vLine =
-      325.2 * Math.sin(w) +
-      4.8 * Math.sin(3 * w + 0.3) -
-      2.2 * Math.sin(5 * w) +
+      vScale *
+        (325.2 * Math.sin(w) +
+          4.8 * Math.sin(3 * w + 0.3) -
+          2.2 * Math.sin(5 * w)) +
       1.05 * Math.sin(2 * Math.PI * 630600 * t) +
       (Math.random() - 0.5) * 0.25;
 
-    // 4.2 Arms nonlinear SMPS/motor load with phase lag + 3rd/5th/7th harmonics + AMC3302 618.8 kHz ripple
+    // Nonlinear SMPS/motor load with smooth rolling variation + harmonics + AMC3302 618.8 kHz ripple
     const iLoad =
-      5.2 * Math.sin(w - 0.22) +
-      1.65 * Math.sin(3 * (w - 0.22) + Math.PI) +
-      0.72 * Math.sin(5 * (w - 0.22)) +
-      0.28 * Math.sin(7 * (w - 0.22) + 0.5) +
+      loadScale *
+        (5.2 * Math.sin(w - 0.22) +
+          1.65 * Math.sin(3 * (w - 0.22) + Math.PI) +
+          0.72 * Math.sin(5 * (w - 0.22)) +
+          0.28 * Math.sin(7 * (w - 0.22) + 0.5)) +
       0.045 * Math.sin(2 * Math.PI * 618800 * t) +
       (Math.random() - 0.5) * 0.02;
 

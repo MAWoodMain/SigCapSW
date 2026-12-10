@@ -711,9 +711,15 @@ export class DemoTransport implements SigCapTransport {
   }
 
   async capture(opts: CaptureOptions): Promise<CaptureDataset> {
+    const t0 = performance.now();
+    // Simulate realistic small-packet acquisition/transport pacing (~45 ms)
+    const simDelayMs = Math.max(35, Math.min(120, Math.round(28 + opts.count / 128)));
+    await new Promise((r) => setTimeout(r, simDelayMs));
     this.seq += 1;
     this.phase += 0.35;
-    return generateDemoDataset(this.seq, opts.count, opts.rate_hz || 200000, this.phase);
+    const ds = generateDemoDataset(this.seq, opts.count, opts.rate_hz || 200000, this.phase);
+    ds.transferMs = performance.now() - t0;
+    return ds;
   }
 
   async runSelftest(): Promise<SelftestSummary> {
