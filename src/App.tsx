@@ -184,7 +184,7 @@ export const App: React.FC = () => {
           ds.crcVerified ? 'ok' : 'warn',
           'CAPTURE',
           `#${ds.id} · ${ds.header.sampleCount} pts @ ${(ds.header.achievedRateHz / 1000).toFixed(1)} kSPS · ` +
-            `${ds.metrics.vRms.toFixed(1)} Vrms / ${ds.metrics.iRms.toFixed(2)} Arms / ${ds.metrics.realPowerW.toFixed(1)} W (${ds.transferMs} ms)`,
+            `${ds.metrics.vRms.toFixed(1)} Vrms / ${ds.metrics.iRms.toFixed(2)} Arms / ${ds.metrics.realPowerW.toFixed(1)} W (${ds.transferMs.toFixed(0)} ms)`,
         );
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);

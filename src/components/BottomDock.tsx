@@ -258,7 +258,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   <tr><td>MCU / MAC</td><td>ESP32-S3 {status.chip_rev} @ {status.cpu_mhz} MHz · {status.mac}</td></tr>
                   <tr><td>Memory</td><td>Flash {(status.flash_bytes / 1048576).toFixed(0)} MB · PSRAM {(status.psram_bytes / 1048576).toFixed(0)} MB ({(status.free_psram_bytes / 1024).toFixed(0)} KiB free)</td></tr>
                   <tr><td>Power / Temp</td><td>{status.power_source} · Die {status.temp_c?.toFixed(1) ?? 'N/A'} °C · Reset {status.reset_reason}</td></tr>
-                  <tr><td>Wi-Fi / mDNS</td><td>{status.wifi.mode.toUpperCase()} · {status.wifi.ssid || '—'} · {status.wifi.ip} · {status.wifi.mdns_name} ({status.wifi.tx_power_dbm} dBm)</td></tr>
+                  <tr><td>Wi-Fi / mDNS</td><td>{status.wifi.mode.toUpperCase()} · {status.wifi.ssid || '—'} · {status.wifi.ip} · {status.wifi.mdns_name}{status.wifi.connected ? ` (${status.wifi.rssi} dBm, TX ${status.wifi.tx_power_dbm} dBm)` : ` (TX ${status.wifi.tx_power_dbm} dBm)`}</td></tr>
                   <tr><td>ADC Ranges</td><td>I: {status.adc?.i_range_name ?? '—'} · V: {status.adc?.v_range_name ?? '—'}</td></tr>
                   {adcRegs && (
                     <tr><td>ADC Alarms</td><td>U7=0x{adcRegs.current.alarm.toString(16).padStart(4, '0')} · U8=0x{adcRegs.voltage.alarm.toString(16).padStart(4, '0')}</td></tr>
