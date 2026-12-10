@@ -392,13 +392,35 @@ export class HttpNetworkTransport implements SigCapTransport {
     return t;
   }
 
+  private targetAddressSpace(): 'loopback' | 'local' | undefined {
+    if (!this.baseUrl.startsWith('http://')) return undefined;
+    try {
+      const host = new URL(this.baseUrl).hostname.toLowerCase();
+      if (host === 'localhost' || host === '::1' || host === '[::1]' || host.startsWith('127.')) {
+        return 'loopback';
+      }
+      return 'local';
+    } catch {
+      return 'local';
+    }
+  }
+
+  private lnaFetch(path: string, init?: RequestInit): Promise<Response> {
+    const space = this.targetAddressSpace();
+    const reqInit: RequestInit & { targetAddressSpace?: 'loopback' | 'local' } = {
+      ...init,
+      mode: 'cors',
+      cache: 'no-store',
+      ...(space ? { targetAddressSpace: space } : {}),
+    };
+    return fetch(this.baseUrl + path, reqInit);
+  }
+
   private async fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
     let res: Response;
     try {
-      res = await fetch(this.baseUrl + path, {
+      res = await this.lnaFetch(path, {
         ...init,
-        mode: 'cors',
-        cache: 'no-store',
         headers: {
           Accept: 'application/json',
           ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
@@ -406,8 +428,15 @@ export class HttpNetworkTransport implements SigCapTransport {
         },
       });
     } catch (err) {
+      const isHttpsMixed =
+        typeof window !== 'undefined' &&
+        window.location.protocol === 'https:' &&
+        this.baseUrl.startsWith('http://');
+      const hint = isHttpsMixed
+        ? 'Allow Chrome Local Network Access when prompted (Chrome 142+), or allow Insecure Content for this site in Site Settings.'
+        : 'Check device IP/mDNS and ensure your PC is on the same network.';
       throw new Error(
-        `Network request to ${this.baseUrl}${path} failed. Check device IP/mDNS and allow Chrome Local Network Access if prompted. (${err instanceof Error ? err.message : String(err)})`,
+        `Network request to ${this.baseUrl}${path} failed. ${hint} (${err instanceof Error ? err.message : String(err)})`,
       );
     }
 
@@ -483,10 +512,7 @@ export class HttpNetworkTransport implements SigCapTransport {
       method: 'POST',
       body: JSON.stringify(opts),
     });
-    const res = await fetch(`${this.baseUrl}/api/capture/binary`, {
-      mode: 'cors',
-      cache: 'no-store',
-    });
+    const res = await this.lnaFetch('/api/capture/binary');
     if (!res.ok) {
       throw new Error(`Binary download failed: HTTP ${res.status}`);
     }
