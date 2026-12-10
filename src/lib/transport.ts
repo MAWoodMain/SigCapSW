@@ -25,7 +25,12 @@ export interface SigCapTransport {
   startWifiAp(ssid?: string, password?: string): Promise<WifiStatus>;
   stopWifi(): Promise<WifiStatus>;
   getAdcRegs(): Promise<AdcRegsResponse>;
-  setAdcConfig(opts: { i_range?: number; v_range?: number; reset_defaults?: boolean }): Promise<AdcRegsResponse>;
+  setAdcConfig(opts: {
+    i_range?: number;
+    v_range?: number;
+    reset_defaults?: boolean;
+    clear_alarms?: boolean;
+  }): Promise<AdcRegsResponse>;
   runAdcTestPat(): Promise<{ ok: boolean; current_ok: boolean; voltage_ok: boolean }>;
   getCal(): Promise<CalibrationData>;
   updateCal(payload: Record<string, unknown>): Promise<CalibrationData>;
@@ -302,14 +307,26 @@ export class WebSerialTransport implements SigCapTransport {
     return this.execJson<AdcRegsResponse>('api adc regs', 8000);
   }
 
-  async setAdcConfig(opts: { i_range?: number; v_range?: number; reset_defaults?: boolean }): Promise<AdcRegsResponse> {
+  async setAdcConfig(opts: {
+    i_range?: number;
+    v_range?: number;
+    reset_defaults?: boolean;
+    clear_alarms?: boolean;
+  }): Promise<AdcRegsResponse> {
     if (opts.reset_defaults) {
       await this.sendRaw('adc init');
       return this.getAdcRegs();
     }
+    if (opts.clear_alarms && opts.i_range === undefined && opts.v_range === undefined) {
+      return this.execJson<AdcRegsResponse>('api adc clear_alarms', 8000);
+    }
     const ir = opts.i_range ?? 4;
     const vr = opts.v_range ?? 4;
-    return this.execJson<AdcRegsResponse>(`api adc config ${ir} ${vr}`, 8000);
+    const res = await this.execJson<AdcRegsResponse>(`api adc config ${ir} ${vr}`, 8000);
+    if (opts.clear_alarms) {
+      return this.execJson<AdcRegsResponse>('api adc clear_alarms', 8000);
+    }
+    return res;
   }
 
   runAdcTestPat(): Promise<{ ok: boolean; current_ok: boolean; voltage_ok: boolean }> {
@@ -376,6 +393,8 @@ export class HttpNetworkTransport implements SigCapTransport {
   readonly kind: TransportKind = 'network';
   readonly label: string;
   readonly baseUrl: string;
+  private streamSupported = true;
+  private localSeq = 0;
 
   constructor(hostOrUrl: string) {
     let cleaned = hostOrUrl.trim().replace(/\/+$/, '');
@@ -484,7 +503,12 @@ export class HttpNetworkTransport implements SigCapTransport {
     return this.fetchJson<AdcRegsResponse>('/api/adc/regs');
   }
 
-  setAdcConfig(opts: { i_range?: number; v_range?: number; reset_defaults?: boolean }): Promise<AdcRegsResponse> {
+  setAdcConfig(opts: {
+    i_range?: number;
+    v_range?: number;
+    reset_defaults?: boolean;
+    clear_alarms?: boolean;
+  }): Promise<AdcRegsResponse> {
     return this.fetchJson<AdcRegsResponse>('/api/adc/config', {
       method: 'POST',
       body: JSON.stringify(opts),
@@ -508,6 +532,34 @@ export class HttpNetworkTransport implements SigCapTransport {
 
   async capture(opts: CaptureOptions): Promise<CaptureDataset> {
     const t0 = performance.now();
+
+    // Fast single-round-trip binary stream endpoint (SigCapFW v0.3.0+)
+    if (this.streamSupported) {
+      const qs = new URLSearchParams({
+        count: String(opts.count),
+        rate_hz: String(opts.rate_hz),
+        mode: opts.mode,
+        sclk_hz: String(opts.sclk_hz),
+      });
+      const res = await this.lnaFetch(`/api/capture/stream?${qs.toString()}`);
+      if (res.ok) {
+        const capIdHdr = Number(res.headers.get('X-SigCap-Capture-Id'));
+        const id = Number.isFinite(capIdHdr) && capIdHdr > 0 ? capIdHdr : ++this.localSeq;
+        const buf = await res.arrayBuffer();
+        return buildDatasetFromBinary(buf, {
+          id,
+          source: 'network',
+          transferMs: performance.now() - t0,
+        });
+      }
+      if (res.status === 404) {
+        this.streamSupported = false;
+      } else {
+        throw new Error(`Stream capture failed: HTTP ${res.status}`);
+      }
+    }
+
+    // Legacy v0.2.0 two-request fallback (POST /api/capture + GET /api/capture/binary)
     const summary = await this.fetchJson<{ ok: boolean; capture_id: number }>('/api/capture', {
       method: 'POST',
       body: JSON.stringify(opts),
@@ -671,7 +723,12 @@ export class DemoTransport implements SigCapTransport {
     return { ok: true, current: mk(this.iRange), voltage: mk(this.vRange) };
   }
 
-  async setAdcConfig(opts: { i_range?: number; v_range?: number; reset_defaults?: boolean }): Promise<AdcRegsResponse> {
+  async setAdcConfig(opts: {
+    i_range?: number;
+    v_range?: number;
+    reset_defaults?: boolean;
+    clear_alarms?: boolean;
+  }): Promise<AdcRegsResponse> {
     if (opts.reset_defaults) {
       this.iRange = 4;
       this.vRange = 4;

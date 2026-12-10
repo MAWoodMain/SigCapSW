@@ -692,6 +692,34 @@ const AdcModal: React.FC<{
     }
   };
 
+  const clearAlarms = async () => {
+    if (!transport) return;
+    setBusy('clear');
+    setNotice(null);
+    try {
+      const r = await transport.setAdcConfig({ clear_alarms: true });
+      setRegs(r);
+      onAdcUpdated(r);
+      const ok = r.current.alarm === 0 && r.voltage.alarm === 0;
+      onLog(
+        'SYS',
+        ok ? 'ok' : 'warn',
+        'ADC_ALARM',
+        `Cleared alarms: U7=${hex4(r.current.alarm)}, U8=${hex4(r.voltage.alarm)}`,
+      );
+      setNotice({
+        kind: ok ? 'ok' : 'error',
+        text: ok
+          ? 'Cleared ADS8681W alarm latches — both U7 and U8 read 0x0000 OK.'
+          : `Alarms still present after clear: U7=${hex4(r.current.alarm)}, U8=${hex4(r.voltage.alarm)}`,
+      });
+    } catch (e) {
+      setNotice({ kind: 'error', text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const runTestPat = async () => {
     if (!transport) return;
     setBusy('pat');
@@ -780,6 +808,14 @@ const AdcModal: React.FC<{
               onClick={() => applyRanges(true)}
             >
               RESET REV A DEFAULTS (±2.56 V)
+            </button>
+            <button
+              className="btn btn-lg"
+              disabled={!transport || busy !== null}
+              onClick={clearAlarms}
+              title="Clear latched ADS8681W ALARM_REG (0x20) tripped flags"
+            >
+              {busy === 'clear' ? 'CLEARING…' : 'CLEAR ALARM LATCH'}
             </button>
             <button
               className="btn btn-lg"
