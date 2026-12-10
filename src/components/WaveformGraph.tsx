@@ -1,4 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AxisScale,
+  computeFftDbAxis,
+  computeNiceXTicks,
+  computeNiceYAxis,
+  formatAxisTick,
+  ManualYBounds,
+  step125Detent,
+  YScaleMode,
+} from '../lib/axis';
 import { computeFft, describeSoftFilter, resolveActiveFilterFreqs } from '../lib/dsp';
 import { CaptureDataset, RollPoint, RollWaveBuffer, SoftFilterConfig } from '../lib/types';
 import { GraphViewMode } from './TopMenuBar';
@@ -9,6 +19,8 @@ interface WaveformGraphProps {
   rollWave: RollWaveBuffer | null;
   rollHz: number;
   filterCfg: SoftFilterConfig;
+  yScaleMode: YScaleMode;
+  manualY: ManualYBounds;
   connected: boolean;
   liveRunning: boolean;
   busy: boolean;
@@ -17,6 +29,9 @@ interface WaveformGraphProps {
   adcMillivolts: boolean;
   themeKey: string;
   onSetViewMode: (v: GraphViewMode) => void;
+  onSetYScaleMode: (m: YScaleMode, snapshot?: { vMin: number; vMax: number; iMin: number; iMax: number }) => void;
+  onUpdateManualY: (next: ManualYBounds) => void;
+  onOpenAxisModal: () => void;
   onToggleLive: () => void;
   onSingleCapture: () => void;
   onToggleAc: () => void;
@@ -34,7 +49,7 @@ function getVar(name: string, fallback: string): string {
   return v || fallback;
 }
 
-function niceBounds(arr: Float64Array, startIdx: number, endIdx: number, dcOffset: number): [number, number] {
+function seriesMinMax(arr: Float64Array, startIdx: number, endIdx: number, dcOffset: number): [number, number] {
   let mn = Infinity;
   let mx = -Infinity;
   for (let i = startIdx; i <= endIdx; i++) {
@@ -43,9 +58,7 @@ function niceBounds(arr: Float64Array, startIdx: number, endIdx: number, dcOffse
     if (val > mx) mx = val;
   }
   if (!Number.isFinite(mn) || !Number.isFinite(mx)) return [-1, 1];
-  const span = mx - mn;
-  const pad = span > 1e-6 ? span * 0.14 : Math.max(Math.abs(mx) * 0.2, 0.05);
-  return [mn - pad, mx + pad];
+  return [mn, mx];
 }
 
 export const WaveformGraph: React.FC<WaveformGraphProps> = ({
@@ -54,6 +67,8 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   rollWave,
   rollHz,
   filterCfg,
+  yScaleMode,
+  manualY,
   connected,
   liveRunning,
   busy,
@@ -62,6 +77,9 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   adcMillivolts,
   themeKey,
   onSetViewMode,
+  onSetYScaleMode,
+  onUpdateManualY,
+  onOpenAxisModal,
   onToggleLive,
   onSingleCapture,
   onToggleAc,
@@ -89,6 +107,14 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   const [sizeTick, setSizeTick] = useState(0);
   const dragRef = useRef<{ startX: number; startZoom: { start: number; end: number } } | null>(null);
 
+  // Track last rendered V & I Y-bounds so clicking LOCK snapshots them seamlessly
+  const lastYBoundsRef = useRef<{ vMin: number; vMax: number; iMin: number; iMax: number }>({
+    vMin: manualY.vMin,
+    vMax: manualY.vMax,
+    iMin: manualY.iMin,
+    iMax: manualY.iMax,
+  });
+
   // Smooth ~30 fps right-to-left clock scroll while live rolling trend is active
   useEffect(() => {
     if (viewMode !== 'roll' || rollSubMode !== 'trend' || !liveRunning) return;
@@ -105,14 +131,12 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     return () => window.cancelAnimationFrame(rafId);
   }, [viewMode, rollSubMode, liveRunning]);
 
-  // Keep roll clock synced when new points arrive even if paused/single-shot
   useEffect(() => {
     if (rollHistory.length > 0) {
       setRollClockMs(Math.max(Date.now(), rollHistory[rollHistory.length - 1].tMs));
     }
   }, [rollHistory]);
 
-  // Reset zoom if dataset sample count changes drastically
   const lastCountRef = useRef<number>(0);
   useEffect(() => {
     const cnt = dataset?.header.sampleCount ?? 0;
@@ -152,8 +176,22 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     return computeFft(iSeries, fsHz, 8192);
   }, [iSeries, fsHz, viewMode]);
 
-  // Draw canvas
   const [cursorInfo, setCursorInfo] = useState<string>('Scroll to zoom · Drag to pan · Double-click to fit');
+
+  // Step locked Y-bounds up or down by one clean 1-2-5 detent around center (or 0 if anchored at 0)
+  const stepLockedY = (dir: 1 | -1) => {
+    const scaleRange = (lo: number, hi: number): [number, number] => {
+      const span = Math.max(1e-4, hi - lo);
+      const nextSpan = step125Detent(span, dir);
+      if (Math.abs(lo) < span * 1e-6) return [0, nextSpan];
+      if (Math.abs(lo + hi) < span * 1e-6) return [-nextSpan / 2, nextSpan / 2];
+      const mid = (lo + hi) / 2;
+      return [mid - nextSpan / 2, mid + nextSpan / 2];
+    };
+    const [vMin, vMax] = scaleRange(manualY.vMin, manualY.vMax);
+    const [iMin, iMax] = scaleRange(manualY.iMin, manualY.iMax);
+    onUpdateManualY({ ...manualY, vMin, vMax, iMin, iMax });
+  };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -171,62 +209,160 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     const bg = getVar('--bg-canvas', '#0d0f12');
-    const gridMaj = getVar('--grid-major', 'rgba(255,255,255,0.1)');
+    const gridMaj = getVar('--grid-major', 'rgba(255,255,255,0.11)');
     const gridMin = getVar('--grid-minor', 'rgba(255,255,255,0.04)');
-    const textMuted = getVar('--text-muted', 'rgba(255,255,255,0.5)');
+    const textMuted = getVar('--text-muted', 'rgba(255,255,255,0.52)');
     const textPrim = getVar('--text-primary', '#f0f0f0');
     const colV = getVar('--metric-voltage', '#05bafa');
     const colI = getVar('--metric-current', '#22c55e');
     const colP = getVar('--metric-power', '#f6941f');
-    const divider = getVar('--border-panel', 'rgba(255,255,255,0.18)');
+    const divider = getVar('--border-panel', 'rgba(255,255,255,0.2)');
 
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, W, H);
 
-    const padL = 62;
-    const padR = 62;
+    const padL = 66;
+    const padR = 66;
+    const pw = W - padL - padR;
+    ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
 
-    const drawGrid = (top: number, height: number) => {
-      const pw = W - padL - padR;
+    /**
+     * Draw horizontal gridlines matching exact Y-axis divisions and vertical gridlines
+     * matching exact 1-2-5 X-axis tick positions (with subtle half-step minor verticals).
+     */
+    const drawNiceGrid = (
+      top: number,
+      height: number,
+      yDivs: number,
+      xTickFracs?: number[],
+    ) => {
+      // Minor horizontal subdivisions (half-steps)
       ctx.strokeStyle = gridMin;
       ctx.lineWidth = 1;
-      for (let i = 1; i < 20; i++) {
-        const x = padL + (pw * i) / 20;
+      for (let j = 0; j < yDivs; j++) {
+        const yMid = top + ((j + 0.5) / yDivs) * height;
         ctx.beginPath();
-        ctx.moveTo(x, top);
-        ctx.lineTo(x, top + height);
+        ctx.moveTo(padL, yMid);
+        ctx.lineTo(W - padR, yMid);
         ctx.stroke();
       }
+
+      // Vertical gridlines
+      if (xTickFracs && xTickFracs.length > 0) {
+        // Minor vertical subdivisions halfway between major ticks
+        ctx.strokeStyle = gridMin;
+        for (let i = 0; i < xTickFracs.length - 1; i++) {
+          const midF = (xTickFracs[i] + xTickFracs[i + 1]) * 0.5;
+          if (midF > 0 && midF < 1) {
+            const x = padL + midF * pw;
+            ctx.beginPath();
+            ctx.moveTo(x, top);
+            ctx.lineTo(x, top + height);
+            ctx.stroke();
+          }
+        }
+        ctx.strokeStyle = gridMaj;
+        for (const f of xTickFracs) {
+          if (f < -1e-6 || f > 1 + 1e-6) continue;
+          const x = padL + Math.max(0, Math.min(1, f)) * pw;
+          ctx.beginPath();
+          ctx.moveTo(x, top);
+          ctx.lineTo(x, top + height);
+          ctx.stroke();
+        }
+      } else {
+        ctx.strokeStyle = gridMaj;
+        for (let i = 0; i <= 10; i++) {
+          const x = padL + (pw * i) / 10;
+          ctx.beginPath();
+          ctx.moveTo(x, top);
+          ctx.lineTo(x, top + height);
+          ctx.stroke();
+        }
+      }
+
+      // Major horizontal gridlines aligned 1:1 with Y ticks
       ctx.strokeStyle = gridMaj;
-      for (let i = 0; i <= 10; i++) {
-        const x = padL + (pw * i) / 10;
-        ctx.beginPath();
-        ctx.moveTo(x, top);
-        ctx.lineTo(x, top + height);
-        ctx.stroke();
-      }
-      for (let j = 0; j <= 4; j++) {
-        const y = top + (height * j) / 4;
+      for (let j = 0; j <= yDivs; j++) {
+        const y = top + (height * j) / yDivs;
         ctx.beginPath();
         ctx.moveTo(padL, y);
         ctx.lineTo(W - padR, y);
         ctx.stroke();
       }
+
       ctx.strokeStyle = divider;
       ctx.strokeRect(padL, top, pw, height);
     };
 
-    const pw = W - padL - padR;
-    ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
+    const drawZeroLine = (top: number, height: number, ax: AxisScale) => {
+      if (ax.min < 0 && ax.max > 0) {
+        const y0 = top + height * (1 - (0 - ax.min) / (ax.max - ax.min));
+        ctx.save();
+        ctx.strokeStyle = textMuted;
+        ctx.globalAlpha = 0.5;
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(padL, y0);
+        ctx.lineTo(W - padR, y0);
+        ctx.stroke();
+        ctx.restore();
+      }
+    };
+
+    const drawYAxisLabels = (
+      top: number,
+      height: number,
+      ax: AxisScale,
+      side: 'left' | 'right',
+      unit: string,
+      color: string,
+    ) => {
+      ctx.fillStyle = color;
+      ctx.textAlign = side === 'left' ? 'right' : 'left';
+      const x = side === 'left' ? padL - 6 : W - padR + 6;
+      const n = ax.ticks.length;
+      for (let idx = 0; idx < n; idx++) {
+        const val = ax.ticks[idx];
+        const fracFromBottom = idx / Math.max(1, n - 1);
+        const y = top + height * (1 - fracFromBottom);
+        ctx.textBaseline = idx === n - 1 ? 'top' : idx === 0 ? 'bottom' : 'middle';
+        ctx.fillText(formatAxisTick(val, ax.step, unit), x, y);
+      }
+    };
+
+    const drawXTickLabels = (
+      top: number,
+      height: number,
+      items: Array<{ frac: number; label: string }>,
+    ) => {
+      ctx.fillStyle = textMuted;
+      ctx.textBaseline = 'top';
+      let lastRightPx = -Infinity;
+      for (let i = 0; i < items.length; i++) {
+        const { frac, label } = items[i];
+        const x = padL + frac * pw;
+        let align: CanvasTextAlign = 'center';
+        if (frac < 0.04) align = 'left';
+        else if (frac > 0.96) align = 'right';
+        const w = ctx.measureText(label).width;
+        const leftPx = align === 'left' ? x : align === 'right' ? x - w : x - w / 2;
+        if (leftPx < lastRightPx + 6) continue;
+        ctx.textAlign = align;
+        ctx.fillText(label, x, top + height + 4);
+        lastRightPx = leftPx + w;
+      }
+    };
 
     // ── ROLLING STRIP-CHART / WAVEFORM TAPE MODE ──────────────────────
     if (viewMode === 'roll') {
       const plotTop = 14;
       const plotH = H - 38;
-      drawGrid(plotTop, plotH);
 
       if (rollSubMode === 'trend') {
         if (rollHistory.length === 0) {
+          drawNiceGrid(plotTop, plotH, 5);
           setCursorInfo('Rolling strip-chart ready — start LIVE to stream real-time V / I / Power');
           return;
         }
@@ -236,7 +372,6 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         const tNow = liveRunning ? Math.max(rollClockMs, latestT) : latestT;
         const tStart = tNow - winMs;
 
-        // Keep visible points plus one anchor point just left of tStart for clean edge entry
         let firstIdx = 0;
         for (let i = rollHistory.length - 1; i >= 0; i--) {
           if (rollHistory[i].tMs < tStart) {
@@ -253,7 +388,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         const vUnit = adcMillivolts ? 'mV' : 'V';
         const iUnit = adcMillivolts ? 'mV' : 'A';
 
-        const boundsOf = (fn: (p: RollPoint) => number, minPad: number): [number, number] => {
+        const minMaxOf = (fn: (p: RollPoint) => number): [number, number] => {
           let mn = Infinity;
           let mx = -Infinity;
           for (const p of pts) {
@@ -262,18 +397,49 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
             if (v < mn) mn = v;
             if (v > mx) mx = v;
           }
-          if (!Number.isFinite(mn) || !Number.isFinite(mx)) return [-1, 1];
-          const span = mx - mn;
-          const pad = span > minPad ? span * 0.16 : Math.max(Math.abs(mx) * 0.08, minPad);
-          return [mn - pad, mx + pad];
+          return Number.isFinite(mn) && Number.isFinite(mx) ? [mn, mx] : [0, 1];
         };
 
-        const [vMin, vMax] = boundsOf(getV, adcMillivolts ? 0.5 : 1.0);
-        const [iMin, iMax] = boundsOf(getI, adcMillivolts ? 0.5 : 0.05);
-        const [pMin, pMax] = boundsOf(getP, 1.0);
+        const [vRawMin, vRawMax] = minMaxOf(getV);
+        const [iRawMin, iRawMax] = minMaxOf(getI);
+        const [pRawMin, pRawMax] = minMaxOf(getP);
+
+        const vAxis = computeNiceYAxis(vRawMin, vRawMax, yScaleMode, {
+          minHalfSpan: adcMillivolts ? 0.5 : 1.0,
+          lockedBounds: [manualY.vMin, manualY.vMax],
+        });
+        const iAxis = computeNiceYAxis(iRawMin, iRawMax, yScaleMode, {
+          forcedDivCount: vAxis.divCount,
+          minHalfSpan: adcMillivolts ? 0.5 : 0.05,
+          lockedBounds: [manualY.iMin, manualY.iMax],
+        });
+        const pAxis = computeNiceYAxis(pRawMin, pRawMax, yScaleMode === 'lock' ? 'zero' : yScaleMode, {
+          forcedDivCount: vAxis.divCount,
+          minHalfSpan: 1.0,
+        });
+
+        lastYBoundsRef.current = { vMin: vAxis.min, vMax: vAxis.max, iMin: iAxis.min, iMax: iAxis.max };
+
+        // Clean round rolling X ticks: 10s->2s, 30s->5s, 60s->10s, 300s->60s
+        const xDivs = rollWindowSec === 10 ? 5 : rollWindowSec === 30 ? 6 : rollWindowSec === 60 ? 6 : 5;
+        const xItems: Array<{ frac: number; label: string }> = [];
+        for (let i = 0; i <= xDivs; i++) {
+          const frac = i / xDivs;
+          const agoSec = rollWindowSec * (1 - frac);
+          const lbl =
+            i === xDivs
+              ? 'NOW'
+              : rollWindowSec >= 120
+                ? `-${Math.round(agoSec / 60)}m`
+                : `-${Math.round(agoSec)}s`;
+          xItems.push({ frac, label: lbl });
+        }
+
+        drawNiceGrid(plotTop, plotH, vAxis.divCount, xItems.map((x) => x.frac));
+        drawZeroLine(plotTop, plotH, vAxis);
 
         const xOfT = (t: number) => padL + ((t - tStart) / winMs) * pw;
-        const yOf = (val: number, mn: number, mx: number) => plotTop + plotH * (1 - (val - mn) / (mx - mn));
+        const yOf = (val: number, ax: AxisScale) => plotTop + plotH * (1 - (val - ax.min) / (ax.max - ax.min));
 
         ctx.save();
         ctx.beginPath();
@@ -282,8 +448,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
 
         const drawRollSeries = (
           fn: (p: RollPoint) => number,
-          mn: number,
-          mx: number,
+          ax: AxisScale,
           color: string,
           width: number,
           fillAlpha: number,
@@ -298,7 +463,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
           let lastY = plotTop + plotH;
           for (let i = 0; i < pts.length; i++) {
             const x = xOfT(pts[i].tMs);
-            const y = yOf(fn(pts[i]), mn, mx);
+            const y = yOf(fn(pts[i]), ax);
             if (i === 0) {
               firstX = x;
               ctx.moveTo(x, y);
@@ -312,8 +477,10 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
 
           if (fillAlpha > 0 && pts.length > 1) {
             ctx.save();
-            ctx.lineTo(lastX, plotTop + plotH);
-            ctx.lineTo(firstX, plotTop + plotH);
+            const baseVal = ax.min <= 0 && ax.max >= 0 ? 0 : ax.min;
+            const yBase = yOf(baseVal, ax);
+            ctx.lineTo(lastX, yBase);
+            ctx.lineTo(firstX, yBase);
             ctx.closePath();
             ctx.fillStyle = color;
             ctx.globalAlpha = fillAlpha;
@@ -321,70 +488,34 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
             ctx.restore();
           }
 
-          // Live endpoint dot
           ctx.fillStyle = color;
           ctx.beginPath();
           ctx.arc(lastX, lastY, 3.2, 0, Math.PI * 2);
           ctx.fill();
         };
 
-        if (rollShowP && !adcMillivolts) drawRollSeries(getP, pMin, pMax, colP, 1.8, 0.07);
-        if (showV) drawRollSeries(getV, vMin, vMax, colV, 2.0, 0.08);
-        if (showI) drawRollSeries(getI, iMin, iMax, colI, 1.9, 0.06);
-
+        if (rollShowP && !adcMillivolts) drawRollSeries(getP, pAxis, colP, 1.8, 0.07);
+        if (showV) drawRollSeries(getV, vAxis, colV, 2.0, 0.08);
+        if (showI) drawRollSeries(getI, iAxis, colI, 1.9, 0.06);
         ctx.restore();
 
-        // Left Y axis (Voltage)
-        ctx.fillStyle = showV ? colV : textMuted;
-        ctx.textAlign = 'right';
-        for (let j = 0; j <= 4; j++) {
-          const val = vMax - ((vMax - vMin) * j) / 4;
-          const y = plotTop + (plotH * j) / 4;
-          ctx.textBaseline = j === 0 ? 'top' : j === 4 ? 'bottom' : 'middle';
-          ctx.fillText(`${val.toFixed(Math.abs(vMax - vMin) < 10 ? 2 : 1)} ${vUnit}`, padL - 6, y);
-        }
+        drawYAxisLabels(plotTop, plotH, vAxis, 'left', vUnit, showV ? colV : textMuted);
+        drawYAxisLabels(plotTop, plotH, iAxis, 'right', iUnit, showI ? colI : textMuted);
+        drawXTickLabels(plotTop, plotH, xItems);
 
-        // Right Y axis (Current)
-        ctx.fillStyle = showI ? colI : textMuted;
-        ctx.textAlign = 'left';
-        for (let j = 0; j <= 4; j++) {
-          const val = iMax - ((iMax - iMin) * j) / 4;
-          const y = plotTop + (plotH * j) / 4;
-          ctx.textBaseline = j === 0 ? 'top' : j === 4 ? 'bottom' : 'middle';
-          ctx.fillText(`${val.toFixed(Math.abs(iMax - iMin) < 5 ? 2 : 1)} ${iUnit}`, W - padR + 6, y);
-        }
-
-        // Bottom rolling time axis (-window ... NOW)
-        ctx.fillStyle = textMuted;
-        ctx.textBaseline = 'top';
-        for (let i = 0; i <= 5; i++) {
-          const frac = i / 5;
-          const x = padL + frac * pw;
-          ctx.textAlign = i === 0 ? 'left' : i === 5 ? 'right' : 'center';
-          const agoSec = rollWindowSec * (1 - frac);
-          const lbl =
-            i === 5
-              ? 'NOW'
-              : rollWindowSec >= 120
-                ? `-${(agoSec / 60).toFixed(1)}m`
-                : `-${agoSec.toFixed(0)}s`;
-          ctx.fillText(lbl, x, plotTop + plotH + 4);
-        }
-
-        // Power range overlay badge when P trace is active
         const latest = pts[pts.length - 1];
         if (rollShowP && !adcMillivolts && latest) {
           ctx.textAlign = 'right';
           ctx.textBaseline = 'top';
           ctx.fillStyle = colP;
           ctx.fillText(
-            `P: ${latest.realPowerW.toFixed(1)} W  [${pMin.toFixed(0)}..${pMax.toFixed(0)} W]`,
+            `P: ${latest.realPowerW.toFixed(1)} W  [${formatAxisTick(pAxis.min, pAxis.step)}..${formatAxisTick(pAxis.max, pAxis.step)} W]`,
             W - padR - 6,
             plotTop + 5,
           );
         }
 
-        let rollCursor = `Rolling ${rollWindowSec >= 120 ? `${rollWindowSec / 60}m` : `${rollWindowSec}s`} window · ${pts.length} pts · Hover to inspect history`;
+        let rollCursor = `Rolling ${rollWindowSec >= 120 ? `${rollWindowSec / 60}m` : `${rollWindowSec}s`} · ${formatAxisTick(vAxis.step, vAxis.step, `${vUnit}/div`)} · ${pts.length} pts`;
 
         if (hover && hover.yFrac * H >= plotTop && hover.yFrac * H <= plotTop + plotH) {
           const hx = Math.max(padL, Math.min(W - padR, hover.xFrac * W));
@@ -412,19 +543,19 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
           if (showV) {
             ctx.fillStyle = colV;
             ctx.beginPath();
-            ctx.arc(bx, yOf(getV(best), vMin, vMax), 4, 0, Math.PI * 2);
+            ctx.arc(bx, yOf(getV(best), vAxis), 4, 0, Math.PI * 2);
             ctx.fill();
           }
           if (showI) {
             ctx.fillStyle = colI;
             ctx.beginPath();
-            ctx.arc(bx, yOf(getI(best), iMin, iMax), 4, 0, Math.PI * 2);
+            ctx.arc(bx, yOf(getI(best), iAxis), 4, 0, Math.PI * 2);
             ctx.fill();
           }
           if (rollShowP && !adcMillivolts) {
             ctx.fillStyle = colP;
             ctx.beginPath();
-            ctx.arc(bx, yOf(getP(best), pMin, pMax), 4, 0, Math.PI * 2);
+            ctx.arc(bx, yOf(getP(best), pAxis), 4, 0, Math.PI * 2);
             ctx.fill();
           }
 
@@ -442,6 +573,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
 
       // ── ROLLING WAVEFORM TAPE SUB-MODE ──────────────────────────────
       if (!rollWave || rollWave.length < 2) {
+        drawNiceGrid(plotTop, plotH, 4);
         setCursorInfo('Rolling waveform tape ready — start LIVE to stream continuous waveforms');
         return;
       }
@@ -468,18 +600,47 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
           })()
         : 0;
 
-      const [vMin, vMax] = niceBounds(wV, idx0, idx1, vMean);
-      const [iMin, iMax] = niceBounds(wI, idx0, idx1, iMean);
-      const yOf = (val: number, mn: number, mx: number) => plotTop + plotH * (1 - (val - mn) / (mx - mn));
+      const [vRawMin, vRawMax] = seriesMinMax(wV, idx0, idx1, vMean);
+      const [iRawMin, iRawMax] = seriesMinMax(wI, idx0, idx1, iMean);
+      const vAxis = computeNiceYAxis(vRawMin, vRawMax, yScaleMode, {
+        minHalfSpan: adcMillivolts ? 0.5 : 1.0,
+        lockedBounds: [manualY.vMin, manualY.vMax],
+      });
+      const iAxis = computeNiceYAxis(iRawMin, iRawMax, yScaleMode, {
+        forcedDivCount: vAxis.divCount,
+        minHalfSpan: adcMillivolts ? 0.5 : 0.05,
+        lockedBounds: [manualY.iMin, manualY.iMax],
+      });
+      lastYBoundsRef.current = { vMin: vAxis.min, vMax: vAxis.max, iMin: iAxis.min, iMax: iAxis.max };
 
-      const drawWave = (arr: Float64Array, dc: number, mn: number, mx: number, color: string, lw: number) => {
+      const wFs = rollWave.sampleRateHz || 20000;
+      const tStartAgoMs = -((idx1 - idx0) / wFs) * 1000;
+      const tEndAgoMs = -((n - 1 - idx1) / wFs) * 1000;
+      const xTicks = computeNiceXTicks(tStartAgoMs + tEndAgoMs, tEndAgoMs, 5);
+      const xSpan = Math.max(1e-6, tEndAgoMs - (tStartAgoMs + tEndAgoMs));
+      const xItems = xTicks.ticks.map((v) => ({
+        frac: (v - (tStartAgoMs + tEndAgoMs)) / xSpan,
+        label: Math.abs(v) < xTicks.step * 1e-6 ? 'NOW' : formatAxisTick(v, xTicks.step, 'ms'),
+      }));
+
+      drawNiceGrid(plotTop, plotH, vAxis.divCount, xItems.map((x) => x.frac));
+      drawZeroLine(plotTop, plotH, vAxis);
+
+      const yOf = (val: number, ax: AxisScale) => plotTop + plotH * (1 - (val - ax.min) / (ax.max - ax.min));
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(padL, plotTop, pw, plotH);
+      ctx.clip();
+
+      const drawWave = (arr: Float64Array, dc: number, ax: AxisScale, color: string, lw: number) => {
         ctx.strokeStyle = color;
         ctx.lineWidth = lw;
         ctx.beginPath();
         if (visCount <= pw * 2) {
           for (let k = idx0; k <= idx1; k++) {
             const x = padL + ((k - idx0) / Math.max(1, visCount - 1)) * pw;
-            const y = yOf(arr[k] - dc, mn, mx);
+            const y = yOf(arr[k] - dc, ax);
             if (k === idx0) ctx.moveTo(x, y);
             else ctx.lineTo(x, y);
           }
@@ -495,55 +656,31 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
               if (v > hi) hi = v;
             }
             const x = padL + px + 0.5;
-            ctx.moveTo(x, yOf(hi, mn, mx));
-            ctx.lineTo(x, yOf(lo, mn, mx));
+            ctx.moveTo(x, yOf(hi, ax));
+            ctx.lineTo(x, yOf(lo, ax));
           }
         }
         ctx.stroke();
       };
 
-      if (showV) drawWave(wV, vMean, vMin, vMax, colV, 1.5);
-      if (showI) drawWave(wI, iMean, iMin, iMax, colI, 1.4);
+      if (showV) drawWave(wV, vMean, vAxis, colV, 1.5);
+      if (showI) drawWave(wI, iMean, iAxis, colI, 1.4);
+      ctx.restore();
 
       const vUnit = adcMillivolts ? 'mV' : 'V';
       const iUnit = adcMillivolts ? 'mV' : 'A';
-      ctx.fillStyle = showV ? colV : textMuted;
-      ctx.textAlign = 'right';
-      for (let j = 0; j <= 4; j++) {
-        const val = vMax - ((vMax - vMin) * j) / 4;
-        const y = plotTop + (plotH * j) / 4;
-        ctx.textBaseline = j === 0 ? 'top' : j === 4 ? 'bottom' : 'middle';
-        ctx.fillText(`${val.toFixed(Math.abs(vMax - vMin) < 10 ? 2 : 1)} ${vUnit}`, padL - 6, y);
-      }
-      ctx.fillStyle = showI ? colI : textMuted;
-      ctx.textAlign = 'left';
-      for (let j = 0; j <= 4; j++) {
-        const val = iMax - ((iMax - iMin) * j) / 4;
-        const y = plotTop + (plotH * j) / 4;
-        ctx.textBaseline = j === 0 ? 'top' : j === 4 ? 'bottom' : 'middle';
-        ctx.fillText(`${val.toFixed(Math.abs(iMax - iMin) < 5 ? 2 : 1)} ${iUnit}`, W - padR + 6, y);
-      }
-
-      const wFs = rollWave.sampleRateHz || 20000;
-      ctx.fillStyle = textMuted;
-      ctx.textBaseline = 'top';
-      for (let i = 0; i <= 5; i++) {
-        const frac = i / 5;
-        const x = padL + frac * pw;
-        ctx.textAlign = i === 0 ? 'left' : i === 5 ? 'right' : 'center';
-        const samplesFromRight = (idx1 - (idx0 + frac * (idx1 - idx0)));
-        const agoMs = (samplesFromRight / wFs) * 1000;
-        ctx.fillText(i === 5 && zoom.end >= 0.999 ? 'NOW' : `-${agoMs.toFixed(1)} ms`, x, plotTop + plotH + 4);
-      }
+      drawYAxisLabels(plotTop, plotH, vAxis, 'left', vUnit, showV ? colV : textMuted);
+      drawYAxisLabels(plotTop, plotH, iAxis, 'right', iUnit, showI ? colI : textMuted);
+      drawXTickLabels(plotTop, plotH, xItems);
 
       setCursorInfo(
-        `Rolling waveform tape · ${n.toLocaleString()} stitched pts @ ${(wFs / 1000).toFixed(1)} kSPS · Scroll to zoom, drag to pan`,
+        `Rolling waveform tape · ${formatAxisTick(vAxis.step, vAxis.step, `${vUnit}/div`)} · ${n.toLocaleString()} pts @ ${(wFs / 1000).toFixed(1)} kSPS`,
       );
       return;
     }
 
     if (!dataset || !vSeries || !iSeries) {
-      drawGrid(14, H - 36);
+      drawNiceGrid(14, H - 36, 4);
       setCursorInfo('No waveform captured yet');
       return;
     }
@@ -564,36 +701,51 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
 
     // ── TIME DOMAIN PLOT ──────────────────────────────────────────────
     if (showTime) {
-      drawGrid(timeTop, timeH);
       const n = vSeries.length;
       const idx0 = Math.max(0, Math.floor(zoom.start * (n - 1)));
       const idx1 = Math.min(n - 1, Math.max(idx0 + 1, Math.ceil(zoom.end * (n - 1))));
       const visCount = idx1 - idx0 + 1;
 
-      const [vMin, vMax] = niceBounds(vSeries, idx0, idx1, vDc);
-      const [iMin, iMax] = niceBounds(iSeries, idx0, idx1, iDc);
+      const [vRawMin, vRawMax] = seriesMinMax(vSeries, idx0, idx1, vDc);
+      const [iRawMin, iRawMax] = seriesMinMax(iSeries, idx0, idx1, iDc);
+      const vAxis = computeNiceYAxis(vRawMin, vRawMax, yScaleMode, {
+        minHalfSpan: adcMillivolts ? 0.5 : 1.0,
+        lockedBounds: [manualY.vMin, manualY.vMax],
+      });
+      const iAxis = computeNiceYAxis(iRawMin, iRawMax, yScaleMode, {
+        forcedDivCount: vAxis.divCount,
+        minHalfSpan: adcMillivolts ? 0.5 : 0.05,
+        lockedBounds: [manualY.iMin, manualY.iMax],
+      });
+      lastYBoundsRef.current = { vMin: vAxis.min, vMax: vAxis.max, iMin: iAxis.min, iMax: iAxis.max };
 
-      const yOf = (val: number, mn: number, mx: number) => timeTop + timeH * (1 - (val - mn) / (mx - mn));
+      // Clean 1-2-5 time X-axis ticks (ms or µs)
+      const t0S = idx0 / fsHz;
+      const t1S = idx1 / fsHz;
+      const durS = Math.max(1e-9, t1S - t0S);
+      const useMs = durS >= 0.002;
+      const tScale = useMs ? 1e3 : 1e6;
+      const tUnit = useMs ? 'ms' : 'µs';
+      const xTicks = computeNiceXTicks(t0S * tScale, t1S * tScale, 5);
+      const xItems = xTicks.ticks.map((v) => ({
+        frac: (v - t0S * tScale) / Math.max(1e-9, (t1S - t0S) * tScale),
+        label: formatAxisTick(v, xTicks.step, tUnit),
+      }));
 
-      // Zero reference dashed line if zero in range
-      if (vMin < 0 && vMax > 0) {
-        const y0 = yOf(0, vMin, vMax);
-        ctx.save();
-        ctx.strokeStyle = divider;
-        ctx.setLineDash([4, 4]);
-        ctx.beginPath();
-        ctx.moveTo(padL, y0);
-        ctx.lineTo(W - padR, y0);
-        ctx.stroke();
-        ctx.restore();
-      }
+      drawNiceGrid(timeTop, timeH, vAxis.divCount, xItems.map((x) => x.frac));
+      drawZeroLine(timeTop, timeH, vAxis);
 
-      // Peak-preserving decimated trace plotter
+      const yOf = (val: number, ax: AxisScale) => timeTop + timeH * (1 - (val - ax.min) / (ax.max - ax.min));
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(padL, timeTop, pw, timeH);
+      ctx.clip();
+
       const drawTrace = (
         arr: Float64Array,
         dc: number,
-        mn: number,
-        mx: number,
+        ax: AxisScale,
         color: string,
         lineWidth: number,
       ) => {
@@ -603,12 +755,11 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         if (visCount <= pw * 2) {
           for (let k = idx0; k <= idx1; k++) {
             const x = padL + ((k - idx0) / Math.max(1, visCount - 1)) * pw;
-            const y = yOf(arr[k] - dc, mn, mx);
+            const y = yOf(arr[k] - dc, ax);
             if (k === idx0) ctx.moveTo(x, y);
             else ctx.lineTo(x, y);
           }
         } else {
-          // Min/max vertical bar per pixel column preserves narrow spikes cleanly
           for (let px = 0; px < pw; px++) {
             const a = idx0 + Math.floor((px / pw) * visCount);
             const b = Math.min(idx1, idx0 + Math.floor(((px + 1) / pw) * visCount));
@@ -620,8 +771,8 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
               if (v > hi) hi = v;
             }
             const x = padL + px + 0.5;
-            ctx.moveTo(x, yOf(hi, mn, mx));
-            ctx.lineTo(x, yOf(lo, mn, mx));
+            ctx.moveTo(x, yOf(hi, ax));
+            ctx.lineTo(x, yOf(lo, ax));
           }
         }
         ctx.stroke();
@@ -632,50 +783,25 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         for (let k = 0; k < visCount; k++) {
           pArr[k] = (dataset.vVolts[idx0 + k] - vDc) * (dataset.iAmps[idx0 + k] - iDc);
         }
-        const [pMin, pMax] = niceBounds(pArr, 0, visCount - 1, 0);
+        const [pMin, pMax] = seriesMinMax(pArr, 0, visCount - 1, 0);
+        const pAxis = computeNiceYAxis(pMin, pMax, yScaleMode === 'lock' ? 'sym' : yScaleMode, {
+          forcedDivCount: vAxis.divCount,
+        });
         ctx.save();
         ctx.globalAlpha = 0.65;
-        drawTrace(pArr, 0, pMin, pMax, colP, 1.25);
+        drawTrace(pArr, 0, pAxis, colP, 1.25);
         ctx.restore();
       }
-      if (showV) drawTrace(vSeries, vDc, vMin, vMax, colV, 1.6);
-      if (showI) drawTrace(iSeries, iDc, iMin, iMax, colI, 1.5);
+      if (showV) drawTrace(vSeries, vDc, vAxis, colV, 1.6);
+      if (showI) drawTrace(iSeries, iDc, iAxis, colI, 1.5);
+      ctx.restore();
 
-      // Left axis labels (Voltage)
-      ctx.fillStyle = showV ? colV : textMuted;
-      ctx.textAlign = 'right';
-      for (let j = 0; j <= 4; j++) {
-        const val = vMax - ((vMax - vMin) * j) / 4;
-        const y = timeTop + (timeH * j) / 4;
-        ctx.textBaseline = j === 0 ? 'top' : j === 4 ? 'bottom' : 'middle';
-        ctx.fillText(`${val.toFixed(Math.abs(vMax - vMin) < 10 ? 2 : 1)} ${vUnit}`, padL - 6, y);
-      }
+      drawYAxisLabels(timeTop, timeH, vAxis, 'left', vUnit, showV ? colV : textMuted);
+      drawYAxisLabels(timeTop, timeH, iAxis, 'right', iUnit, showI ? colI : textMuted);
+      drawXTickLabels(timeTop, timeH, xItems);
 
-      // Right axis labels (Current)
-      ctx.fillStyle = showI ? colI : textMuted;
-      ctx.textAlign = 'left';
-      for (let j = 0; j <= 4; j++) {
-        const val = iMax - ((iMax - iMin) * j) / 4;
-        const y = timeTop + (timeH * j) / 4;
-        ctx.textBaseline = j === 0 ? 'top' : j === 4 ? 'bottom' : 'middle';
-        ctx.fillText(`${val.toFixed(Math.abs(iMax - iMin) < 5 ? 2 : 1)} ${iUnit}`, W - padR + 6, y);
-      }
+      nextCursor = `${formatAxisTick(vAxis.step, vAxis.step, `${vUnit}/div`)} · ${formatAxisTick(iAxis.step, iAxis.step, `${iUnit}/div`)} · ${formatAxisTick(xTicks.step, xTicks.step, `${tUnit}/div`)}`;
 
-      // Bottom time axis labels
-      ctx.fillStyle = textMuted;
-      ctx.textBaseline = 'top';
-      const totalDurationS = (idx1 - idx0) / fsHz;
-      const useMs = totalDurationS >= 0.002;
-      for (let i = 0; i <= 5; i++) {
-        const frac = i / 5;
-        const tS = (idx0 + frac * (idx1 - idx0)) / fsHz;
-        const x = padL + frac * pw;
-        ctx.textAlign = i === 0 ? 'left' : i === 5 ? 'right' : 'center';
-        const lbl = useMs ? `${(tS * 1000).toFixed(2)} ms` : `${(tS * 1e6).toFixed(0)} µs`;
-        ctx.fillText(lbl, x, timeTop + timeH + 4);
-      }
-
-      // Hover crosshair in Time plot
       if (hover && hover.yFrac * H >= timeTop && hover.yFrac * H <= timeTop + timeH) {
         const hx = Math.max(padL, Math.min(W - padR, hover.xFrac * W));
         const frac = (hx - padL) / pw;
@@ -695,13 +821,13 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         if (showV) {
           ctx.fillStyle = colV;
           ctx.beginPath();
-          ctx.arc(hx, yOf(vVal, vMin, vMax), 3.5, 0, Math.PI * 2);
+          ctx.arc(hx, yOf(vVal, vAxis), 3.5, 0, Math.PI * 2);
           ctx.fill();
         }
         if (showI) {
           ctx.fillStyle = colI;
           ctx.beginPath();
-          ctx.arc(hx, yOf(iVal, iMin, iMax), 3.5, 0, Math.PI * 2);
+          ctx.arc(hx, yOf(iVal, iAxis), 3.5, 0, Math.PI * 2);
           ctx.fill();
         }
 
@@ -714,36 +840,54 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
 
     // ── FFT SPECTRUM PLOT ─────────────────────────────────────────────
     if (showFft && fftV && fftI && fftV.freqsHz.length > 2) {
-      drawGrid(fftTop, fftH);
       const bins = fftV.freqsHz.length;
       const fNyq = fsHz / 2;
       const b0 = Math.max(1, Math.floor(zoom.start * (bins - 1)));
       const b1 = Math.min(bins - 1, Math.max(b0 + 2, Math.ceil(zoom.end * (bins - 1))));
 
-      let yMin = fftLog ? -90 : 0;
-      let yMax = fftLog ? 45 : 1;
+      let fftYAxis: AxisScale;
       if (fftLog) {
         let peakDb = -80;
         for (let k = b0; k <= b1; k++) {
           if (showV && fftV.magDb[k] > peakDb) peakDb = fftV.magDb[k];
           if (showI && fftI.magDb[k] > peakDb) peakDb = fftI.magDb[k];
         }
-        yMax = Math.ceil((peakDb + 8) / 10) * 10;
-        yMin = yMax - 100;
+        fftYAxis = computeFftDbAxis(
+          peakDb,
+          manualY.useManualFftDb ? { min: manualY.fftDbMin, max: manualY.fftDbMax } : undefined,
+        );
       } else {
         let peakLin = 1e-4;
         for (let k = b0; k <= b1; k++) {
           if (showV && fftV.magRms[k] > peakLin) peakLin = fftV.magRms[k];
           if (showI && fftI.magRms[k] > peakLin) peakLin = fftI.magRms[k];
         }
-        yMax = peakLin * 1.15;
+        fftYAxis = computeNiceYAxis(0, peakLin, 'zero', { minHalfSpan: 0.01 });
       }
+
+      const f0Hz = (b0 * fsHz) / fftV.nFft;
+      const f1Hz = (b1 * fsHz) / fftV.nFft;
+      const useKhz = fNyq >= 2000;
+      const fScale = useKhz ? 1e-3 : 1;
+      const fUnit = useKhz ? 'kHz' : 'Hz';
+      const fxTicks = computeNiceXTicks(f0Hz * fScale, f1Hz * fScale, 5);
+      const fxItems = fxTicks.ticks.map((v) => ({
+        frac: (v - f0Hz * fScale) / Math.max(1e-9, (f1Hz - f0Hz) * fScale),
+        label: formatAxisTick(v, fxTicks.step, fUnit),
+      }));
+
+      drawNiceGrid(fftTop, fftH, fftYAxis.divCount, fxItems.map((x) => x.frac));
 
       const xOfBin = (k: number) => padL + ((k - b0) / Math.max(1, b1 - b0)) * pw;
       const yOfVal = (v: number) => {
-        const clamped = Math.max(yMin, Math.min(yMax, v));
-        return fftTop + fftH * (1 - (clamped - yMin) / (yMax - yMin));
+        const clamped = Math.max(fftYAxis.min, Math.min(fftYAxis.max, v));
+        return fftTop + fftH * (1 - (clamped - fftYAxis.min) / (fftYAxis.max - fftYAxis.min));
       };
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(padL, fftTop, pw, fftH);
+      ctx.clip();
 
       const plotFft = (arr: Float64Array, color: string) => {
         ctx.strokeStyle = color;
@@ -774,29 +918,11 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
 
       if (showV) plotFft(fftLog ? fftV.magDb : fftV.magRms, colV);
       if (showI) plotFft(fftLog ? fftI.magDb : fftI.magRms, colI);
+      ctx.restore();
 
-      // Left axis labels
-      ctx.fillStyle = textMuted;
-      ctx.textAlign = 'right';
-      for (let j = 0; j <= 4; j++) {
-        const val = yMax - ((yMax - yMin) * j) / 4;
-        const y = fftTop + (fftH * j) / 4;
-        ctx.textBaseline = j === 0 ? 'top' : j === 4 ? 'bottom' : 'middle';
-        ctx.fillText(fftLog ? `${val.toFixed(0)} dB` : `${val.toFixed(2)}`, padL - 6, y);
-      }
+      drawYAxisLabels(fftTop, fftH, fftYAxis, 'left', fftLog ? 'dB' : '', textMuted);
+      drawXTickLabels(fftTop, fftH, fxItems);
 
-      // Bottom frequency axis
-      ctx.textBaseline = 'top';
-      const useKhz = fNyq >= 2000;
-      for (let i = 0; i <= 5; i++) {
-        const frac = i / 5;
-        const f = ((b0 + frac * (b1 - b0)) * fsHz) / fftV.nFft;
-        const x = padL + frac * pw;
-        ctx.textAlign = i === 0 ? 'left' : i === 5 ? 'right' : 'center';
-        ctx.fillText(useKhz ? `${(f / 1000).toFixed(1)} kHz` : `${f.toFixed(0)} Hz`, x, fftTop + fftH + 4);
-      }
-
-      // Active soft-filter frequency markers on FFT plot
       if (filterCfg.enabled) {
         const { notch1Hz, notch2Hz, lpfHz } = resolveActiveFilterFreqs(filterCfg, fsHz);
         const drawFftMarker = (freqHz: number, label: string, color: string) => {
@@ -824,14 +950,12 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         if (lpfHz !== null) drawFftMarker(lpfHz, `LPF ${(lpfHz / 1000).toFixed(1)}k`, textPrim);
       }
 
-      // Peak badge
       ctx.textAlign = 'right';
       ctx.textBaseline = 'top';
       ctx.fillStyle = colV;
       const pkFStr = useKhz ? `${(fftV.peakFreqHz / 1000).toFixed(2)} kHz` : `${fftV.peakFreqHz.toFixed(1)} Hz`;
       ctx.fillText(`V peak: ${pkFStr} (${fftV.peakMagRms.toFixed(2)} ${vUnit})`, W - padR - 6, fftTop + 5);
 
-      // Hover crosshair in FFT plot
       if (hover && hover.yFrac * H >= fftTop && hover.yFrac * H <= fftTop + fftH) {
         const hx = Math.max(padL, Math.min(W - padR, hover.xFrac * W));
         const frac = (hx - padL) / pw;
@@ -871,6 +995,8 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     acCoupling,
     adcMillivolts,
     filterCfg,
+    yScaleMode,
+    manualY,
     showV,
     showI,
     showP,
@@ -884,7 +1010,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   const handleWheel: React.WheelEventHandler<HTMLCanvasElement> = (e) => {
     e.preventDefault();
     const rect = e.currentTarget.getBoundingClientRect();
-    const frac = Math.max(0, Math.min(1, (e.clientX - rect.left - 62) / Math.max(1, rect.width - 124)));
+    const frac = Math.max(0, Math.min(1, (e.clientX - rect.left - 66) / Math.max(1, rect.width - 132)));
     const factor = e.deltaY < 0 ? 0.72 : 1.38;
     setZoom((z) => {
       const span = z.end - z.start;
@@ -909,7 +1035,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       yFrac: (e.clientY - rect.top) / rect.height,
     });
     if (dragRef.current) {
-      const dx = (e.clientX - dragRef.current.startX) / Math.max(1, rect.width - 124);
+      const dx = (e.clientX - dragRef.current.startX) / Math.max(1, rect.width - 132);
       const { start, end } = dragRef.current.startZoom;
       const span = end - start;
       let s = start - dx * span;
@@ -1030,6 +1156,47 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
             </>
           )}
 
+          {/* Y-Axis 1-2-5 Auto-Range / Zero-Anchor / Lock Controls */}
+          {viewMode !== 'fft' && (
+            <div className="seg-group" role="group" aria-label="Y-axis scaling">
+              {(
+                [
+                  { id: 'sym', label: '±0', title: 'Symmetric ±0 oscilloscope scaling (1-2-5)' },
+                  { id: 'zero', label: '0+', title: 'Auto-range including 0 on a gridline (1-2-5)' },
+                  { id: 'fit', label: 'FIT', title: 'Tight auto-range around signal (0 optional, 1-2-5)' },
+                  { id: 'lock', label: 'LOCK', title: 'Lock manual Y-axis scale' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  className={`seg-btn ${yScaleMode === opt.id ? 'active' : ''}`}
+                  title={opt.title}
+                  onClick={() =>
+                    onSetYScaleMode(
+                      opt.id,
+                      opt.id === 'lock' ? lastYBoundsRef.current : undefined,
+                    )
+                  }
+                >
+                  {opt.label}
+                </button>
+              ))}
+              {yScaleMode === 'lock' && (
+                <>
+                  <button className="seg-btn" onClick={() => stepLockedY(-1)} title="Zoom Y in (smaller 1-2-5 scale)">
+                    Y−
+                  </button>
+                  <button className="seg-btn" onClick={() => stepLockedY(1)} title="Zoom Y out (larger 1-2-5 scale)">
+                    Y+
+                  </button>
+                </>
+              )}
+              <button className="seg-btn" onClick={onOpenAxisModal} title="Manual Y-axis & FFT scale settings">
+                ⚙
+              </button>
+            </div>
+          )}
+
           <button
             className={`btn ${showV ? 'btn-active' : ''}`}
             style={{ color: showV ? 'var(--metric-voltage)' : undefined }}
@@ -1085,9 +1252,9 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
           )}
           {(viewMode !== 'roll' || rollSubMode === 'wave') && (
             <>
-              <button className="btn" onClick={() => zoomStep(0.6)} title="Zoom in">+</button>
-              <button className="btn" onClick={() => zoomStep(1.6)} title="Zoom out">−</button>
-              <button className="btn" onClick={() => setZoom({ start: 0, end: 1 })} title="Reset zoom">FIT</button>
+              <button className="btn" onClick={() => zoomStep(0.6)} title="Zoom X in">+</button>
+              <button className="btn" onClick={() => zoomStep(1.6)} title="Zoom X out">−</button>
+              <button className="btn" onClick={() => setZoom({ start: 0, end: 1 })} title="Reset X zoom to 100%">100%</button>
             </>
           )}
           <button

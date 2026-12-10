@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CaptureOptions, TransportKind } from '../lib/types';
 
-export type ModalId = 'none' | 'connect' | 'wifi' | 'adc' | 'cal' | 'filter' | 'diag' | 'about';
+export type ModalId = 'none' | 'connect' | 'wifi' | 'adc' | 'cal' | 'filter' | 'axis' | 'diag' | 'about';
 export type GraphViewMode = 'time' | 'fft' | 'split' | 'roll';
 
 interface TopMenuBarProps {
@@ -278,6 +278,9 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                   <span className="menu-item-check">{filterEnabled ? '✓' : ''}</span>
                   Soft Filter ({filterEnabled ? filterSummary : 'Chopper / LPF'})
                 </span>
+              </button>
+              <button className="menu-item" onClick={act(() => onOpenModal('axis'))}>
+                <span>Axis &amp; Scale Settings…</span>
               </button>
               <button className="menu-item" onClick={act(onToggleDock)}>
                 <span>

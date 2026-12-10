@@ -494,12 +494,14 @@ html, body, #root {
 }
 
 .instrument-header {
-  flex: 0 0 30px;
+  flex: 0 0 auto;
+  min-height: 30px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 0 10px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 3px 10px;
   background-image: var(--texture-header);
   background-color: var(--bg-panel);
   border-bottom: 1px solid var(--border-divider);

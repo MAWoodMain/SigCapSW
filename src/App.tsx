@@ -4,6 +4,7 @@ import { Modals } from './components/Modals';
 import { TelemetryStrip } from './components/TelemetryStrip';
 import { GraphViewMode, ModalId, TopMenuBar } from './components/TopMenuBar';
 import { WaveformGraph } from './components/WaveformGraph';
+import { DEFAULT_MANUAL_Y, ManualYBounds, YScaleMode } from './lib/axis';
 import { datasetToCsv, rollHistoryToCsv } from './lib/binary';
 import { applySoftFilter, describeSoftFilter } from './lib/dsp';
 import {
@@ -133,6 +134,9 @@ export const App: React.FC = () => {
   const [graphView, setGraphView] = useState<GraphViewMode>('split');
   const [acCoupling, setAcCoupling] = useState(false);
   const [adcMillivolts, setAdcMillivolts] = useState(false);
+  const [yScaleModeWave, setYScaleModeWave] = useState<YScaleMode>('sym');
+  const [yScaleModeRoll, setYScaleModeRoll] = useState<YScaleMode>('zero');
+  const [manualY, setManualY] = useState<ManualYBounds>({ ...DEFAULT_MANUAL_Y });
   const [filterCfg, setFilterCfg] = useState<SoftFilterConfig>(loadFilterCfg);
   const filterCfgRef = useRef(filterCfg);
   filterCfgRef.current = filterCfg;
@@ -531,6 +535,24 @@ export const App: React.FC = () => {
     setStatus((prev) => (prev ? { ...prev, calibration: c } : prev));
   }, []);
 
+  const activeYScaleMode: YScaleMode = graphView === 'roll' ? yScaleModeRoll : yScaleModeWave;
+  const handleSetYScaleMode = useCallback(
+    (mode: YScaleMode, snapshot?: { vMin: number; vMax: number; iMin: number; iMax: number }) => {
+      if (mode === 'lock' && snapshot) {
+        setManualY((prev) => ({
+          ...prev,
+          vMin: snapshot.vMin,
+          vMax: snapshot.vMax,
+          iMin: snapshot.iMin,
+          iMax: snapshot.iMax,
+        }));
+      }
+      if (graphView === 'roll') setYScaleModeRoll(mode);
+      else setYScaleModeWave(mode);
+    },
+    [graphView],
+  );
+
   const activeFsHz = dataset
     ? dataset.header.achievedRateHz || dataset.header.requestedRateHz || 200000
     : captureOpts.rate_hz || 200000;
@@ -593,6 +615,8 @@ export const App: React.FC = () => {
           rollWave={rollWave}
           rollHz={rollHz}
           filterCfg={filterCfg}
+          yScaleMode={activeYScaleMode}
+          manualY={manualY}
           connected={transport !== null}
           liveRunning={liveRunning}
           busy={busyCapture}
@@ -601,6 +625,9 @@ export const App: React.FC = () => {
           adcMillivolts={adcMillivolts}
           themeKey={themeKey}
           onSetViewMode={handleSetGraphView}
+          onSetYScaleMode={handleSetYScaleMode}
+          onUpdateManualY={setManualY}
+          onOpenAxisModal={() => setActiveModal('axis')}
           onToggleLive={() => setLiveRunning((r) => !r)}
           onSingleCapture={() => void triggerSingleCapture()}
           onToggleAc={() => setAcCoupling((v) => !v)}
@@ -645,6 +672,11 @@ export const App: React.FC = () => {
         filteredDataset={displayDataset}
         filterCfg={filterCfg}
         onChangeFilterCfg={setFilterCfg}
+        yScaleMode={activeYScaleMode}
+        manualY={manualY}
+        adcMillivolts={adcMillivolts}
+        onChangeYScaleMode={(m) => handleSetYScaleMode(m)}
+        onChangeManualY={setManualY}
         recentHosts={recentHosts}
         onConnectUsb={connectUsb}
         onConnectNetwork={connectNetwork}

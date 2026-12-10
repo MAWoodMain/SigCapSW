@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { DEFAULT_MANUAL_Y, ManualYBounds, YScaleMode } from '../lib/axis';
 import { describeSoftFilter, foldAliasFreq, resolveActiveFilterFreqs } from '../lib/dsp';
 import { isWebSerialSupported, SigCapTransport } from '../lib/transport';
 import {
@@ -30,6 +31,11 @@ interface ModalsProps {
   filteredDataset: CaptureDataset | null;
   filterCfg: SoftFilterConfig;
   onChangeFilterCfg: (next: SoftFilterConfig) => void;
+  yScaleMode: YScaleMode;
+  manualY: ManualYBounds;
+  adcMillivolts: boolean;
+  onChangeYScaleMode: (m: YScaleMode) => void;
+  onChangeManualY: (next: ManualYBounds) => void;
   recentHosts: string[];
   onConnectUsb: (allPorts: boolean) => Promise<void>;
   onConnectNetwork: (host: string) => Promise<void>;
@@ -68,6 +74,11 @@ export const Modals: React.FC<ModalsProps> = ({
   filteredDataset,
   filterCfg,
   onChangeFilterCfg,
+  yScaleMode,
+  manualY,
+  adcMillivolts,
+  onChangeYScaleMode,
+  onChangeManualY,
   recentHosts,
   onConnectUsb,
   onConnectNetwork,
@@ -145,6 +156,16 @@ export const Modals: React.FC<ModalsProps> = ({
           onChange={onChangeFilterCfg}
           rawDataset={rawDataset}
           filteredDataset={filteredDataset}
+          onClose={onClose}
+        />
+      )}
+      {activeModal === 'axis' && (
+        <AxisModal
+          yScaleMode={yScaleMode}
+          manualY={manualY}
+          adcMillivolts={adcMillivolts}
+          onChangeYScaleMode={onChangeYScaleMode}
+          onChangeManualY={onChangeManualY}
           onClose={onClose}
         />
       )}
@@ -1603,6 +1624,202 @@ const FilterModal: React.FC<{
           className="btn"
           style={{ marginRight: 'auto' }}
           onClick={() => onChange({ ...DEFAULT_SOFT_FILTER })}
+        >
+          RESET DEFAULTS
+        </button>
+        <button className="btn btn-primary" onClick={onClose}>DONE</button>
+      </div>
+    </div>
+  );
+};
+
+/* ── 8. Axis & Scale Settings Modal ─────────────────────────────────────── */
+
+const AxisModal: React.FC<{
+  yScaleMode: YScaleMode;
+  manualY: ManualYBounds;
+  adcMillivolts: boolean;
+  onChangeYScaleMode: (m: YScaleMode) => void;
+  onChangeManualY: (next: ManualYBounds) => void;
+  onClose: () => void;
+}> = ({ yScaleMode, manualY, adcMillivolts, onChangeYScaleMode, onChangeManualY, onClose }) => {
+  const vUnit = adcMillivolts ? 'mV' : 'V';
+  const iUnit = adcMillivolts ? 'mV' : 'A';
+  const patchY = (p: Partial<ManualYBounds>) => onChangeManualY({ ...manualY, ...p });
+
+  const applyManualPreset = (vMin: number, vMax: number, iMin: number, iMax: number) => {
+    onChangeYScaleMode('lock');
+    onChangeManualY({ ...manualY, vMin, vMax, iMin, iMax });
+  };
+
+  return (
+    <div className="modal-card">
+      <div className="instrument-header">
+        <div className="instrument-title">
+          <span>AXIS SCALING &amp; AUTO-RANGE (1-2-5 RULES)</span>
+        </div>
+        <button className="btn" onClick={onClose}>✕</button>
+      </div>
+
+      <div className="modal-body">
+        <div className="sub-card">
+          <h3>Y-Axis Auto-Ranging Mode</h3>
+          <p className="hint">
+            All auto-ranging modes snap grid divisions strictly to <code>1-2-5 × 10ⁿ</code> oscilloscope steps and align
+            Voltage (left) and Current (right) ticks to the exact same horizontal gridlines.
+          </p>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: 8 }}>
+            {(
+              [
+                { id: 'sym', name: '±0 Symmetric', desc: 'Centers 0 on the middle gridline (ideal for AC waveforms)' },
+                { id: 'zero', name: '0+ Include Zero', desc: 'Auto-ranges with 0 anchored on a gridline (ideal for DC & trends)' },
+                { id: 'fit', name: 'FIT Tight Auto', desc: 'Zooms tightly to [min, max]; 0 can be off-screen for small ripple' },
+                { id: 'lock', name: 'LOCK Manual', desc: 'Holds fixed min/max bounds below; use Y− / Y+ for 1-2-5 detents' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                className={`sub-card ${yScaleMode === opt.id ? 'btn-active' : ''}`}
+                style={{
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                  padding: 10,
+                  gap: 4,
+                  borderColor: yScaleMode === opt.id ? 'var(--status-info)' : undefined,
+                }}
+                onClick={() => onChangeYScaleMode(opt.id)}
+              >
+                <span style={{ fontWeight: 600, fontSize: 12 }}>{opt.name}</span>
+                <span className="hint" style={{ fontSize: 11 }}>{opt.desc}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="card-split">
+          <div className="sub-card">
+            <h3>Manual / Locked Y-Bounds</h3>
+            <div className="form-grid">
+              <div className="field">
+                <label>Voltage Min ({vUnit})</label>
+                <input
+                  type="number"
+                  className="input"
+                  value={manualY.vMin}
+                  onChange={(e) => {
+                    onChangeYScaleMode('lock');
+                    patchY({ vMin: Number(e.target.value) });
+                  }}
+                />
+              </div>
+              <div className="field">
+                <label>Voltage Max ({vUnit})</label>
+                <input
+                  type="number"
+                  className="input"
+                  value={manualY.vMax}
+                  onChange={(e) => {
+                    onChangeYScaleMode('lock');
+                    patchY({ vMax: Number(e.target.value) });
+                  }}
+                />
+              </div>
+              <div className="field">
+                <label>Current Min ({iUnit})</label>
+                <input
+                  type="number"
+                  className="input"
+                  value={manualY.iMin}
+                  onChange={(e) => {
+                    onChangeYScaleMode('lock');
+                    patchY({ iMin: Number(e.target.value) });
+                  }}
+                />
+              </div>
+              <div className="field">
+                <label>Current Max ({iUnit})</label>
+                <input
+                  type="number"
+                  className="input"
+                  value={manualY.iMax}
+                  onChange={(e) => {
+                    onChangeYScaleMode('lock');
+                    patchY({ iMax: Number(e.target.value) });
+                  }}
+                />
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+              <button type="button" className="btn" onClick={() => applyManualPreset(-400, 400, -10, 10)}>
+                Mains ±400V / ±10A
+              </button>
+              <button type="button" className="btn" onClick={() => applyManualPreset(0, 60, 0, 2)}>
+                DC 0..60V / 0..2A
+              </button>
+              <button type="button" className="btn" onClick={() => applyManualPreset(-10, 10, -10, 10)}>
+                ±10 mV / ±10 mV
+              </button>
+            </div>
+          </div>
+
+          <div className="sub-card">
+            <h3>FFT Magnitude Axis (dB)</h3>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
+              <input
+                type="checkbox"
+                checked={manualY.useManualFftDb}
+                onChange={(e) => patchY({ useManualFftDb: e.target.checked })}
+              />
+              Lock FFT dB Floor / Ceiling (otherwise auto 20 dB/div)
+            </label>
+            <div className="form-grid">
+              <div className="field">
+                <label>FFT Floor (dB)</label>
+                <input
+                  type="number"
+                  className="input"
+                  step={10}
+                  disabled={!manualY.useManualFftDb}
+                  value={manualY.fftDbMin}
+                  onChange={(e) => patchY({ fftDbMin: Number(e.target.value) })}
+                />
+              </div>
+              <div className="field">
+                <label>FFT Ceiling (dB)</label>
+                <input
+                  type="number"
+                  className="input"
+                  step={10}
+                  disabled={!manualY.useManualFftDb}
+                  value={manualY.fftDbMax}
+                  onChange={(e) => patchY({ fftDbMax: Number(e.target.value) })}
+                />
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+              <button type="button" className="btn" onClick={() => patchY({ useManualFftDb: true, fftDbMin: -100, fftDbMax: 20 })}>
+                −100..+20 dB
+              </button>
+              <button type="button" className="btn" onClick={() => patchY({ useManualFftDb: true, fftDbMin: -120, fftDbMax: 0 })}>
+                −120..0 dB
+              </button>
+              <button type="button" className="btn" onClick={() => patchY({ useManualFftDb: false })}>
+                Auto dB
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="modal-footer">
+        <button
+          className="btn"
+          style={{ marginRight: 'auto' }}
+          onClick={() => {
+            onChangeYScaleMode('sym');
+            onChangeManualY({ ...DEFAULT_MANUAL_Y });
+          }}
         >
           RESET DEFAULTS
         </button>
