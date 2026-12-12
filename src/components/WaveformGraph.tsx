@@ -9,7 +9,7 @@ import {
   step125Detent,
   YScaleMode,
 } from '../lib/axis';
-import { computeFft, describeSoftFilter, resolveActiveFilterFreqs } from '../lib/dsp';
+import { computeFft, describeSoftFilter, FftResult, resolveActiveFilterFreqs } from '../lib/dsp';
 import { CaptureDataset, RollPoint, RollWaveBuffer, SoftFilterConfig } from '../lib/types';
 import { GraphViewMode } from './TopMenuBar';
 
@@ -105,6 +105,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   const [showP, setShowP] = useState(false);
   const [rollShowP, setRollShowP] = useState(true);
   const [rollShowF, setRollShowF] = useState(false);
+  const [rollShowFft, setRollShowFft] = useState(true);
   const [rollSubMode, setRollSubMode] = useState<'trend' | 'wave'>('trend');
   const [rollWindowSec, setRollWindowSec] = useState<10 | 30 | 60 | 300>(30);
   const [rollClockMs, setRollClockMs] = useState<number>(() => Date.now());
@@ -173,15 +174,53 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     return adcMillivolts ? dataset.iAdcMv : dataset.iAmps;
   }, [dataset, adcMillivolts]);
 
-  const fftV = useMemo(() => {
-    if (!vSeries || viewMode === 'time' || viewMode === 'roll') return null;
-    return computeFft(vSeries, fsHz, 8192);
-  }, [vSeries, fsHz, viewMode]);
+  // Live FFT for FFT/SPLIT (from single dataset) OR ROLL + FFT (from tail of continuous gapless rollWave, throttled ~12 Hz)
+  const rollFftCacheRef = useRef<{
+    tMs: number;
+    src: RollWaveBuffer | null;
+    adcMv: boolean;
+    v: FftResult | null;
+    i: FftResult | null;
+  }>({ tMs: 0, src: null, adcMv: false, v: null, i: null });
 
-  const fftI = useMemo(() => {
-    if (!iSeries || viewMode === 'time' || viewMode === 'roll') return null;
-    return computeFft(iSeries, fsHz, 8192);
-  }, [iSeries, fsHz, viewMode]);
+  const { fftV, fftI, fftFsHz } = useMemo(() => {
+    if (viewMode === 'time') {
+      return { fftV: null, fftI: null, fftFsHz: fsHz };
+    }
+    if (viewMode === 'roll') {
+      if (!rollShowFft || !rollWave || rollWave.length < 64) {
+        return { fftV: null, fftI: null, fftFsHz: rollWave?.sampleRateHz || fsHz };
+      }
+      const cache = rollFftCacheRef.current;
+      const now = performance.now();
+      const needRecompute =
+        !cache.v ||
+        !cache.i ||
+        cache.adcMv !== adcMillivolts ||
+        (cache.src !== rollWave && (now - cache.tMs >= 80 || !liveRunning));
+      if (!needRecompute) {
+        return { fftV: cache.v, fftI: cache.i, fftFsHz: rollWave.sampleRateHz || fsHz };
+      }
+      const wV = adcMillivolts ? rollWave.vAdcMv : rollWave.vVolts;
+      const wI = adcMillivolts ? rollWave.iAdcMv : rollWave.iAmps;
+      const start = Math.max(0, rollWave.length - 8192);
+      const tailV = start > 0 ? wV.subarray(start, rollWave.length) : wV;
+      const tailI = start > 0 ? wI.subarray(start, rollWave.length) : wI;
+      const rFs = rollWave.sampleRateHz || fsHz;
+      const v = computeFft(tailV, rFs, 8192);
+      const i = computeFft(tailI, rFs, 8192);
+      rollFftCacheRef.current = { tMs: now, src: rollWave, adcMv: adcMillivolts, v, i };
+      return { fftV: v, fftI: i, fftFsHz: rFs };
+    }
+    if (!vSeries || !iSeries) {
+      return { fftV: null, fftI: null, fftFsHz: fsHz };
+    }
+    return {
+      fftV: computeFft(vSeries, fsHz, 8192),
+      fftI: computeFft(iSeries, fsHz, 8192),
+      fftFsHz: fsHz,
+    };
+  }, [viewMode, rollShowFft, rollWave, adcMillivolts, liveRunning, vSeries, iSeries, fsHz]);
 
   const [cursorInfo, setCursorInfo] = useState<string>('Scroll to zoom · Drag to pan · Double-click to fit');
 
@@ -385,10 +424,186 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       }
     };
 
-    // ── ROLLING STRIP-CHART / WAVEFORM TAPE MODE ──────────────────────
+    /**
+     * Shared FFT spectrum renderer used by FFT, SPLIT, and ROLL + LIVE FFT modes.
+     * Returns an optional cursor string when the user hovers inside the FFT plot.
+     */
+    const renderFftPane = (
+      fV: FftResult | null,
+      fI: FftResult | null,
+      specFsHz: number,
+      top: number,
+      height: number,
+      vUnit: string,
+      iUnit: string,
+    ): string | null => {
+      if (!fV || !fI || fV.freqsHz.length <= 2) {
+        drawNiceGrid(top, height, 4);
+        ctx.save();
+        ctx.fillStyle = textMuted;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('Live FFT waiting for samples…', padL + pw / 2, top + height / 2);
+        ctx.restore();
+        return null;
+      }
+
+      const bins = fV.freqsHz.length;
+      const fNyq = specFsHz / 2;
+      const b0 = Math.max(1, Math.floor(zoom.start * (bins - 1)));
+      const b1 = Math.min(bins - 1, Math.max(b0 + 2, Math.ceil(zoom.end * (bins - 1))));
+
+      let fftYAxis: AxisScale;
+      if (fftLog) {
+        let peakDb = -80;
+        for (let k = b0; k <= b1; k++) {
+          if (showV && fV.magDb[k] > peakDb) peakDb = fV.magDb[k];
+          if (showI && fI.magDb[k] > peakDb) peakDb = fI.magDb[k];
+        }
+        fftYAxis = computeFftDbAxis(
+          peakDb,
+          manualY.useManualFftDb ? { min: manualY.fftDbMin, max: manualY.fftDbMax } : undefined,
+        );
+      } else {
+        let peakLin = 1e-4;
+        for (let k = b0; k <= b1; k++) {
+          if (showV && fV.magRms[k] > peakLin) peakLin = fV.magRms[k];
+          if (showI && fI.magRms[k] > peakLin) peakLin = fI.magRms[k];
+        }
+        fftYAxis = computeNiceYAxis(0, peakLin, 'zero', { minHalfSpan: 0.01 });
+      }
+
+      const f0Hz = (b0 * specFsHz) / fV.nFft;
+      const f1Hz = (b1 * specFsHz) / fV.nFft;
+      const useKhz = fNyq >= 2000;
+      const fScale = useKhz ? 1e-3 : 1;
+      const fUnit = useKhz ? 'kHz' : 'Hz';
+      const fxTicks = computeNiceXTicks(f0Hz * fScale, f1Hz * fScale, 5);
+      const fxItems = fxTicks.ticks.map((v) => ({
+        frac: (v - f0Hz * fScale) / Math.max(1e-9, (f1Hz - f0Hz) * fScale),
+        label: formatAxisTick(v, fxTicks.step, fUnit),
+      }));
+
+      drawNiceGrid(top, height, fftYAxis.divCount, fxItems.map((x) => x.frac));
+
+      const xOfBin = (k: number) => padL + ((k - b0) / Math.max(1, b1 - b0)) * pw;
+      const yOfVal = (v: number) => {
+        const clamped = Math.max(fftYAxis.min, Math.min(fftYAxis.max, v));
+        return top + height * (1 - (clamped - fftYAxis.min) / (fftYAxis.max - fftYAxis.min));
+      };
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(padL, top, pw, height);
+      ctx.clip();
+
+      const plotFft = (arr: Float64Array, color: string) => {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        const span = b1 - b0 + 1;
+        if (span <= pw * 2) {
+          for (let k = b0; k <= b1; k++) {
+            const x = xOfBin(k);
+            const y = yOfVal(arr[k]);
+            if (k === b0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+        } else {
+          for (let px = 0; px < pw; px++) {
+            const a = b0 + Math.floor((px / pw) * span);
+            const b = Math.min(b1, b0 + Math.floor(((px + 1) / pw) * span));
+            let hi = -Infinity;
+            for (let k = a; k <= b; k++) if (arr[k] > hi) hi = arr[k];
+            const x = padL + px + 0.5;
+            const y = yOfVal(hi);
+            if (px === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+        }
+        ctx.stroke();
+      };
+
+      if (showV) plotFft(fftLog ? fV.magDb : fV.magRms, colV);
+      if (showI) plotFft(fftLog ? fI.magDb : fI.magRms, colI);
+      ctx.restore();
+
+      drawYAxisLabels(top, height, fftYAxis, 'left', fftLog ? 'dB' : '', textMuted);
+      drawXTickLabels(top, height, fxItems);
+
+      if (filterCfg.enabled) {
+        const { notch1Hz, notch2Hz, lpfHz } = resolveActiveFilterFreqs(filterCfg, specFsHz);
+        const drawFftMarker = (freqHz: number, label: string, color: string) => {
+          const bin = (freqHz * fV.nFft) / specFsHz;
+          if (bin < b0 || bin > b1) return;
+          const x = xOfBin(bin);
+          ctx.save();
+          ctx.strokeStyle = color;
+          ctx.globalAlpha = 0.65;
+          ctx.setLineDash([4, 3]);
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(x, top);
+          ctx.lineTo(x, top + height);
+          ctx.stroke();
+          ctx.fillStyle = color;
+          ctx.globalAlpha = 0.9;
+          ctx.textAlign = x > W - padR - 55 ? 'right' : 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillText(label, x + (x > W - padR - 55 ? -4 : 4), top + 5);
+          ctx.restore();
+        };
+        if (notch1Hz !== null) drawFftMarker(notch1Hz, `N1 ${(notch1Hz / 1000).toFixed(1)}k`, colP);
+        if (notch2Hz !== null) drawFftMarker(notch2Hz, `N2 ${(notch2Hz / 1000).toFixed(1)}k`, colP);
+        if (lpfHz !== null) drawFftMarker(lpfHz, `LPF ${(lpfHz / 1000).toFixed(1)}k`, textPrim);
+      }
+
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'top';
+      const pkVFStr = useKhz ? `${(fV.peakFreqHz / 1000).toFixed(2)} kHz` : `${fV.peakFreqHz.toFixed(1)} Hz`;
+      const pkIFStr = useKhz ? `${(fI.peakFreqHz / 1000).toFixed(2)} kHz` : `${fI.peakFreqHz.toFixed(1)} Hz`;
+      if (showV) {
+        ctx.fillStyle = colV;
+        ctx.fillText(`V pk: ${pkVFStr} (${fV.peakMagRms.toFixed(2)} ${vUnit})`, W - padR - 6, top + 5);
+      }
+      if (showI) {
+        ctx.fillStyle = colI;
+        ctx.fillText(
+          `I pk: ${pkIFStr} (${fI.peakMagRms.toFixed(adcMillivolts ? 2 : 3)} ${iUnit})`,
+          W - padR - 6,
+          top + (showV ? 19 : 5),
+        );
+      }
+
+      if (hover && hover.yFrac * H >= top && hover.yFrac * H <= top + height) {
+        const hx = Math.max(padL, Math.min(W - padR, hover.xFrac * W));
+        const frac = (hx - padL) / pw;
+        const k = Math.max(b0, Math.min(b1, Math.round(b0 + frac * (b1 - b0))));
+        ctx.save();
+        ctx.strokeStyle = textPrim;
+        ctx.globalAlpha = 0.45;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(hx, top);
+        ctx.lineTo(hx, top + height);
+        ctx.stroke();
+        ctx.restore();
+
+        const f = fV.freqsHz[k];
+        const fStr = useKhz ? `${(f / 1000).toFixed(3)} kHz` : `${f.toFixed(1)} Hz`;
+        return `FFT (${fV.nFft}-pt) ${fStr} · V=${fV.magRms[k].toFixed(3)} ${vUnit} (${fV.magDb[k].toFixed(1)} dB) · I=${fI.magRms[k].toFixed(4)} ${iUnit} (${fI.magDb[k].toFixed(1)} dB)`;
+      }
+      return null;
+    };
+
+    // ── ROLLING STRIP-CHART / WAVEFORM TAPE MODE (+ OPTIONAL LIVE FFT) ─
     if (viewMode === 'roll') {
       const plotTop = 14;
-      const plotH = H - 38;
+      const plotH = rollShowFft ? Math.floor((H - 58) * 0.57) : H - 38;
+      const rollFftTop = plotTop + plotH + 28;
+      const rollFftH = H - rollFftTop - 24;
+      const vUnitRoll = adcMillivolts ? 'mV' : 'V';
+      const iUnitRoll = adcMillivolts ? 'mV' : 'A';
 
       if (rollSubMode === 'trend') {
         if (rollHistory.length === 0) {
@@ -761,6 +976,11 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
             `${best.estFreqHz !== null ? `F=${best.estFreqHz.toFixed(3)} Hz · ` : ''}RTT ${best.transferMs.toFixed(0)} ms`;
         }
 
+        if (rollShowFft) {
+          const fftCur = renderFftPane(fftV, fftI, fftFsHz, rollFftTop, rollFftH, vUnitRoll, iUnitRoll);
+          if (fftCur) rollCursor = fftCur;
+        }
+
         setCursorInfo(rollCursor);
         return;
       }
@@ -768,6 +988,9 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       // ── ROLLING WAVEFORM TAPE SUB-MODE ──────────────────────────────
       if (!rollWave || rollWave.length < 2) {
         drawNiceGrid(plotTop, plotH, 4);
+        if (rollShowFft) {
+          renderFftPane(null, null, fsHz, rollFftTop, rollFftH, vUnitRoll, iUnitRoll);
+        }
         setCursorInfo('Rolling waveform tape ready — start LIVE to stream continuous waveforms');
         return;
       }
@@ -888,9 +1111,13 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       drawYAxisLabels(plotTop, plotH, iAxis, 'right', iUnit, showI ? colI : textMuted);
       drawXTickLabels(plotTop, plotH, xItems);
 
-      setCursorInfo(
-        `Rolling waveform tape · ${formatAxisTick(vAxis.step, vAxis.step, `${vUnit}/div`)} · ${n.toLocaleString()} pts @ ${(wFs / 1000).toFixed(1)} kSPS`,
-      );
+      let waveCursor =
+        `Rolling waveform tape · ${formatAxisTick(vAxis.step, vAxis.step, `${vUnit}/div`)} · ${n.toLocaleString()} pts @ ${(wFs / 1000).toFixed(1)} kSPS`;
+      if (rollShowFft) {
+        const fftCur = renderFftPane(fftV, fftI, fftFsHz, rollFftTop, rollFftH, vUnit, iUnit);
+        if (fftCur) waveCursor = fftCur;
+      }
+      setCursorInfo(waveCursor);
       return;
     }
 
@@ -1069,141 +1296,9 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     }
 
     // ── FFT SPECTRUM PLOT ─────────────────────────────────────────────
-    if (showFft && fftV && fftI && fftV.freqsHz.length > 2) {
-      const bins = fftV.freqsHz.length;
-      const fNyq = fsHz / 2;
-      const b0 = Math.max(1, Math.floor(zoom.start * (bins - 1)));
-      const b1 = Math.min(bins - 1, Math.max(b0 + 2, Math.ceil(zoom.end * (bins - 1))));
-
-      let fftYAxis: AxisScale;
-      if (fftLog) {
-        let peakDb = -80;
-        for (let k = b0; k <= b1; k++) {
-          if (showV && fftV.magDb[k] > peakDb) peakDb = fftV.magDb[k];
-          if (showI && fftI.magDb[k] > peakDb) peakDb = fftI.magDb[k];
-        }
-        fftYAxis = computeFftDbAxis(
-          peakDb,
-          manualY.useManualFftDb ? { min: manualY.fftDbMin, max: manualY.fftDbMax } : undefined,
-        );
-      } else {
-        let peakLin = 1e-4;
-        for (let k = b0; k <= b1; k++) {
-          if (showV && fftV.magRms[k] > peakLin) peakLin = fftV.magRms[k];
-          if (showI && fftI.magRms[k] > peakLin) peakLin = fftI.magRms[k];
-        }
-        fftYAxis = computeNiceYAxis(0, peakLin, 'zero', { minHalfSpan: 0.01 });
-      }
-
-      const f0Hz = (b0 * fsHz) / fftV.nFft;
-      const f1Hz = (b1 * fsHz) / fftV.nFft;
-      const useKhz = fNyq >= 2000;
-      const fScale = useKhz ? 1e-3 : 1;
-      const fUnit = useKhz ? 'kHz' : 'Hz';
-      const fxTicks = computeNiceXTicks(f0Hz * fScale, f1Hz * fScale, 5);
-      const fxItems = fxTicks.ticks.map((v) => ({
-        frac: (v - f0Hz * fScale) / Math.max(1e-9, (f1Hz - f0Hz) * fScale),
-        label: formatAxisTick(v, fxTicks.step, fUnit),
-      }));
-
-      drawNiceGrid(fftTop, fftH, fftYAxis.divCount, fxItems.map((x) => x.frac));
-
-      const xOfBin = (k: number) => padL + ((k - b0) / Math.max(1, b1 - b0)) * pw;
-      const yOfVal = (v: number) => {
-        const clamped = Math.max(fftYAxis.min, Math.min(fftYAxis.max, v));
-        return fftTop + fftH * (1 - (clamped - fftYAxis.min) / (fftYAxis.max - fftYAxis.min));
-      };
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(padL, fftTop, pw, fftH);
-      ctx.clip();
-
-      const plotFft = (arr: Float64Array, color: string) => {
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        const span = b1 - b0 + 1;
-        if (span <= pw * 2) {
-          for (let k = b0; k <= b1; k++) {
-            const x = xOfBin(k);
-            const y = yOfVal(arr[k]);
-            if (k === b0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-          }
-        } else {
-          for (let px = 0; px < pw; px++) {
-            const a = b0 + Math.floor((px / pw) * span);
-            const b = Math.min(b1, b0 + Math.floor(((px + 1) / pw) * span));
-            let hi = -Infinity;
-            for (let k = a; k <= b; k++) if (arr[k] > hi) hi = arr[k];
-            const x = padL + px + 0.5;
-            const y = yOfVal(hi);
-            if (px === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-          }
-        }
-        ctx.stroke();
-      };
-
-      if (showV) plotFft(fftLog ? fftV.magDb : fftV.magRms, colV);
-      if (showI) plotFft(fftLog ? fftI.magDb : fftI.magRms, colI);
-      ctx.restore();
-
-      drawYAxisLabels(fftTop, fftH, fftYAxis, 'left', fftLog ? 'dB' : '', textMuted);
-      drawXTickLabels(fftTop, fftH, fxItems);
-
-      if (filterCfg.enabled) {
-        const { notch1Hz, notch2Hz, lpfHz } = resolveActiveFilterFreqs(filterCfg, fsHz);
-        const drawFftMarker = (freqHz: number, label: string, color: string) => {
-          const bin = (freqHz * fftV.nFft) / fsHz;
-          if (bin < b0 || bin > b1) return;
-          const x = xOfBin(bin);
-          ctx.save();
-          ctx.strokeStyle = color;
-          ctx.globalAlpha = 0.65;
-          ctx.setLineDash([4, 3]);
-          ctx.lineWidth = 1.2;
-          ctx.beginPath();
-          ctx.moveTo(x, fftTop);
-          ctx.lineTo(x, fftTop + fftH);
-          ctx.stroke();
-          ctx.fillStyle = color;
-          ctx.globalAlpha = 0.9;
-          ctx.textAlign = x > W - padR - 55 ? 'right' : 'left';
-          ctx.textBaseline = 'top';
-          ctx.fillText(label, x + (x > W - padR - 55 ? -4 : 4), fftTop + 5);
-          ctx.restore();
-        };
-        if (notch1Hz !== null) drawFftMarker(notch1Hz, `N1 ${(notch1Hz / 1000).toFixed(1)}k`, colP);
-        if (notch2Hz !== null) drawFftMarker(notch2Hz, `N2 ${(notch2Hz / 1000).toFixed(1)}k`, colP);
-        if (lpfHz !== null) drawFftMarker(lpfHz, `LPF ${(lpfHz / 1000).toFixed(1)}k`, textPrim);
-      }
-
-      ctx.textAlign = 'right';
-      ctx.textBaseline = 'top';
-      ctx.fillStyle = colV;
-      const pkFStr = useKhz ? `${(fftV.peakFreqHz / 1000).toFixed(2)} kHz` : `${fftV.peakFreqHz.toFixed(1)} Hz`;
-      ctx.fillText(`V peak: ${pkFStr} (${fftV.peakMagRms.toFixed(2)} ${vUnit})`, W - padR - 6, fftTop + 5);
-
-      if (hover && hover.yFrac * H >= fftTop && hover.yFrac * H <= fftTop + fftH) {
-        const hx = Math.max(padL, Math.min(W - padR, hover.xFrac * W));
-        const frac = (hx - padL) / pw;
-        const k = Math.max(b0, Math.min(b1, Math.round(b0 + frac * (b1 - b0))));
-        ctx.save();
-        ctx.strokeStyle = textPrim;
-        ctx.globalAlpha = 0.45;
-        ctx.setLineDash([3, 3]);
-        ctx.beginPath();
-        ctx.moveTo(hx, fftTop);
-        ctx.lineTo(hx, fftTop + fftH);
-        ctx.stroke();
-        ctx.restore();
-
-        const f = fftV.freqsHz[k];
-        const fStr = useKhz ? `${(f / 1000).toFixed(3)} kHz` : `${f.toFixed(1)} Hz`;
-        nextCursor = `FFT bin ${fStr} · V=${fftV.magRms[k].toFixed(3)} ${vUnit} (${fftV.magDb[k].toFixed(1)} dB) · I=${fftI.magRms[k].toFixed(4)} ${iUnit} (${fftI.magDb[k].toFixed(1)} dB)`;
-      }
+    if (showFft) {
+      const fftCur = renderFftPane(fftV, fftI, fftFsHz, fftTop, fftH, vUnit, iUnit);
+      if (fftCur) nextCursor = fftCur;
     }
 
     setCursorInfo(nextCursor);
@@ -1213,6 +1308,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     iSeries,
     fftV,
     fftI,
+    fftFsHz,
     fsHz,
     viewMode,
     rollHistory,
@@ -1222,6 +1318,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     rollClockMs,
     rollShowP,
     rollShowF,
+    rollShowFft,
     liveRunning,
     acCoupling,
     adcMillivolts,
@@ -1314,8 +1411,12 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
                 ? 'FFT SPECTRUM'
                 : viewMode === 'roll'
                   ? rollSubMode === 'trend'
-                    ? 'ROLLING STRIP-CHART'
-                    : 'ROLLING WAVEFORM TAPE'
+                    ? rollShowFft
+                      ? 'ROLLING STRIP-CHART + LIVE FFT'
+                      : 'ROLLING STRIP-CHART'
+                    : rollShowFft
+                      ? 'ROLLING WAVEFORM + LIVE FFT'
+                      : 'ROLLING WAVEFORM TAPE'
                   : 'WAVEFORM + FFT SPECTRUM'}
           </span>
           {viewMode === 'roll' ? (
@@ -1403,6 +1504,13 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
                   title="Scroll continuous stitched raw waveform tape"
                 >
                   WAVE
+                </button>
+                <button
+                  className={`seg-btn ${rollShowFft ? 'active' : ''}`}
+                  onClick={() => setRollShowFft((v) => !v)}
+                  title="Toggle live-updating FFT spectrum below rolling plot"
+                >
+                  +FFT
                 </button>
               </div>
               {rollSubMode === 'trend' && (
@@ -1523,12 +1631,12 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
               ⚙
             </button>
           </div>
-          {(viewMode === 'fft' || viewMode === 'split') && (
+          {(viewMode === 'fft' || viewMode === 'split' || (viewMode === 'roll' && rollShowFft)) && (
             <button className="btn" onClick={() => setFftLog((l) => !l)}>
               {fftLog ? 'dB' : 'LIN'}
             </button>
           )}
-          {(viewMode !== 'roll' || rollSubMode === 'wave') && (
+          {(viewMode !== 'roll' || rollSubMode === 'wave' || rollShowFft) && (
             <>
               <button className="btn" onClick={() => zoomStep(0.6)} title="Zoom X in">+</button>
               <button className="btn" onClick={() => zoomStep(1.6)} title="Zoom X out">−</button>
