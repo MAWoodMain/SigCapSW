@@ -647,10 +647,10 @@ html, body, #root {
 
 .seg-select {
   height: 20px;
-  padding: 0 5px;
+  padding: 0 6px;
   border: none;
   border-right: 1px solid var(--border-divider);
-  background: var(--bg-panel);
+  background-color: var(--bg-input);
   color: var(--text-primary);
   font-family: var(--font-mono);
   font-size: 10.5px;
@@ -659,8 +659,10 @@ html, body, #root {
   outline: none;
 }
 
-.seg-select:hover {
-  background: var(--bg-hover);
+.seg-select:hover,
+.seg-select:focus {
+  background-color: var(--bg-panel-elevated);
+  color: var(--text-primary);
 }
 
 /* ── Main Graph Area ───────────────────────────────────────────────────── */
@@ -905,7 +907,7 @@ html, body, #root {
   padding: 0 8px;
   border-radius: 3px;
   border: 1px solid var(--border-panel);
-  background: var(--bg-input);
+  background-color: var(--bg-input);
   color: var(--text-primary);
   font-family: var(--font-mono);
   font-size: 12px;
@@ -914,6 +916,21 @@ html, body, #root {
 .input:focus, .select:focus {
   outline: none;
   border-color: var(--status-info);
+}
+
+/* Ensure native <select> popup menus always match the active dark/light theme */
+select {
+  color-scheme: dark;
+}
+
+:root[data-theme='light'] select {
+  color-scheme: light;
+}
+
+select option,
+select optgroup {
+  background-color: var(--bg-panel-elevated);
+  color: var(--text-primary);
 }
 
 .kv-table {
