@@ -143,6 +143,7 @@ export const App: React.FC = () => {
     rate_hz: 80000,
     mode: 'll',
     sclk_hz: 26666667,
+    osr: 0,
   });
   const captureOptsRef = useRef(captureOpts);
   captureOptsRef.current = captureOpts;
@@ -501,7 +502,7 @@ export const App: React.FC = () => {
       setStreamGapless(true);
       void transport
         .streamContinuous(
-          { rate_hz: rateHz, chunk, sclk_hz: 26666667 },
+          { rate_hz: rateHz, chunk, sclk_hz: 26666667, osr: captureOpts.osr ?? 0 },
           (chunkDs) => {
             ingestCapturedDataset(chunkDs, transport.kind, true);
           },
@@ -554,6 +555,7 @@ export const App: React.FC = () => {
     deviceModalOpen,
     captureOpts.rate_hz,
     captureOpts.sclk_hz,
+    captureOpts.osr,
     ingestCapturedDataset,
     triggerSingleCapture,
     addLog,

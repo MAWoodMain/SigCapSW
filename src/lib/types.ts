@@ -77,6 +77,7 @@ export interface AdcRegsResponse {
 
 export interface StreamStats {
   eff_rate_hz: number;
+  eff_osr?: number;
   samples_produced: number;
   drop_late: number;
   drop_rvs: number;
@@ -125,6 +126,7 @@ export interface CaptureOptions {
   rate_hz: number;
   mode: CaptureMode;
   sclk_hz: number;
+  osr?: number; // 0 = auto max safe OSR, 1 = raw/off
 }
 
 export interface BinaryCaptureHeader {
@@ -188,6 +190,7 @@ export interface CaptureDataset {
   source: TransportKind;
   transferMs: number;
   crcVerified: boolean;
+  effOsr?: number;
   header: BinaryCaptureHeader;
   iCodes: Uint16Array;
   vCodes: Uint16Array;

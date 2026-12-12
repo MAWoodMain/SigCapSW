@@ -221,7 +221,9 @@ export const TelemetryStrip: React.FC<TelemetryStripProps> = ({
             {liveRunning ? (streamGapless ? 'STREAM' : 'LIVE') : dataset ? 'READY' : 'IDLE'}
           </span>
           <span className="status-k">RATE</span>
-          <span className="status-v">{h ? fmtRate(h.achievedRateHz) : '---'}</span>
+          <span className="status-v">
+            {h ? `${fmtRate(h.achievedRateHz)}${dataset?.effOsr && dataset.effOsr > 1 ? ` · ${dataset.effOsr}×` : ''}` : '---'}
+          </span>
           <span className="status-k">INTEGRITY</span>
           {streamTotalDrops > 0 ? (
             <span

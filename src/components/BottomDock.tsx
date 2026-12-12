@@ -174,12 +174,13 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                       })
                     }
                   >
-                    <option value={5000}>5 kSPS (gapless · 20 KiB/s)</option>
-                    <option value={10000}>10 kSPS (gapless · 40 KiB/s)</option>
-                    <option value={20000}>20 kSPS (gapless · 79 KiB/s)</option>
-                    <option value={50000}>50 kSPS (gapless · 196 KiB/s)</option>
-                    <option value={80000}>80 kSPS (gapless max · 0 drops)</option>
-                    <option value={100000}>100 kSPS (near ceiling · 391 KiB/s)</option>
+                    <option value={5000}>5 kSPS (64× OSR · ~7 mA floor)</option>
+                    <option value={10000}>10 kSPS (34× OSR · ~9 mA floor)</option>
+                    <option value={20000}>20 kSPS (17× OSR · ~13 mA floor)</option>
+                    <option value={40000}>40 kSPS (7× OSR · ~20 mA floor)</option>
+                    <option value={50000}>50 kSPS (5× OSR · ~23 mA floor)</option>
+                    <option value={80000}>80 kSPS (2× OSR · gapless max)</option>
+                    <option value={100000}>100 kSPS (1× · near ceiling)</option>
                     <option value={125000}>125 kSPS (stress test · may drop)</option>
                     <option value={150000}>150 kSPS (stress test · will drop)</option>
                     <option value={250000}>250 kSPS (burst FFT only)</option>
@@ -217,20 +218,18 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 </div>
 
                 <div className="field">
-                  <label>ADC Pipeline</label>
-                  <div
-                    className="input"
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      opacity: 0.85,
-                      fontFamily: 'var(--font-mono)',
-                      fontSize: 11,
-                    }}
-                    title="Locked to fastest Core-1 IRAM LL-2SDO dual-lane readout at 26.7 MHz"
+                  <label>Hardware Oversampling (OSR)</label>
+                  <select
+                    className="select"
+                    value={captureOpts.osr ?? 0}
+                    onChange={(e) =>
+                      onChangeCaptureOpts({ ...captureOpts, osr: Number(e.target.value) })
+                    }
+                    title="Core-1 IRAM LL-2SDO boxcar oversampling reduces AMC3302 aliased noise before decimation"
                   >
-                    Core-1 IRAM LL-2SDO · 0 ns skew
-                  </div>
+                    <option value={0}>Auto (max 0-drop: 2×@80k .. 64×@5k)</option>
+                    <option value={1}>Off — 1× Raw (unaveraged)</option>
+                  </select>
                 </div>
               </div>
 
@@ -265,7 +264,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     <tr>
                       <td>Last Stream</td>
                       <td>
-                        {(status.stream_stats.eff_rate_hz / 1000).toFixed(1)} kSPS ·
+                        {(status.stream_stats.eff_rate_hz / 1000).toFixed(1)} kSPS
+                        {status.stream_stats.eff_osr && status.stream_stats.eff_osr > 1 ? ` (${status.stream_stats.eff_osr}× OSR)` : ''} ·
                         drops(late:{status.stream_stats.drop_late} rvs:{status.stream_stats.drop_rvs} sram:{status.stream_stats.drop_sram} psram:{status.stream_stats.drop_psram}) ·
                         ISR {(status.stream_stats.max_isr_ns / 1000).toFixed(1)} µs ·
                         dt {(status.stream_stats.max_dt_ns / 1000).toFixed(1)} µs

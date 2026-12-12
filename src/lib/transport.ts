@@ -17,6 +17,7 @@ export interface ContinuousStreamOptions {
   rate_hz: number;
   chunk: number;
   sclk_hz: number;
+  osr?: number;
 }
 
 export class ContinuousStreamUnsupportedError extends Error {
@@ -559,17 +560,21 @@ export class HttpNetworkTransport implements SigCapTransport {
         rate_hz: String(opts.rate_hz),
         mode: opts.mode,
         sclk_hz: String(opts.sclk_hz),
+        osr: String(opts.osr ?? 0),
       });
       const res = await this.lnaFetch(`/api/capture/stream?${qs.toString()}`);
       if (res.ok) {
         const capIdHdr = Number(res.headers.get('X-SigCap-Capture-Id'));
+        const osrHdr = Number(res.headers.get('X-SigCap-OSR'));
         const id = Number.isFinite(capIdHdr) && capIdHdr > 0 ? capIdHdr : ++this.localSeq;
         const buf = await res.arrayBuffer();
-        return buildDatasetFromBinary(buf, {
+        const ds = buildDatasetFromBinary(buf, {
           id,
           source: 'network',
           transferMs: performance.now() - t0,
         });
+        if (Number.isFinite(osrHdr) && osrHdr >= 1) ds.effOsr = osrHdr;
+        return ds;
       }
       if (res.status === 404) {
         this.streamSupported = false;
@@ -607,6 +612,7 @@ export class HttpNetworkTransport implements SigCapTransport {
       rate_hz: String(Math.max(500, Math.min(160000, Math.round(opts.rate_hz)))),
       chunk: String(Math.max(64, Math.min(4096, Math.round(opts.chunk)))),
       sclk_hz: String(opts.sclk_hz || 26666667),
+      osr: String(opts.osr ?? 0),
     });
     const res = await this.lnaFetch(`/api/stream/continuous?${qs.toString()}`, { signal });
     if (res.status === 404) {
@@ -619,6 +625,8 @@ export class HttpNetworkTransport implements SigCapTransport {
     if (!res.body) {
       throw new Error('Browser Response.body streaming not available');
     }
+    const osrHdr = Number(res.headers.get('X-SigCap-OSR'));
+    const effOsr = Number.isFinite(osrHdr) && osrHdr >= 1 ? osrHdr : undefined;
 
     const reader = res.body.getReader();
     const decoder = new ContinuousStreamDecoder();
@@ -635,6 +643,7 @@ export class HttpNetworkTransport implements SigCapTransport {
           const chunks = decoder.push(value, 'network');
           for (const ds of chunks) {
             if (signal.aborted) break;
+            if (effOsr !== undefined) ds.effOsr = effOsr;
             onChunk(ds);
           }
         }
