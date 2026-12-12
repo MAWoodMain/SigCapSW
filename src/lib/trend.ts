@@ -1,5 +1,6 @@
-import { BiquadCoeffs, designButterworthLpfBiquad } from './dsp';
-import { CaptureDataset, RollPoint } from './types';
+import { applySoftFilterArrays, BiquadCoeffs, designButterworthLpfBiquad, MainsFreqTracker } from './dsp';
+import { RollWaveRing } from './rollRing';
+import { CaptureDataset, RollPoint, SoftFilterConfig } from './types';
 
 export const TREND_INTERVALS_MS = [20, 40, 100, 200, 500, 1000] as const;
 export type TrendIntervalMs = (typeof TREND_INTERVALS_MS)[number];
@@ -172,10 +173,48 @@ export class TrendAggregator {
     rawVAcRms: number,
     estFreqHz: number | null,
   ): RollPoint[] {
-    const n = filteredDs.vVolts.length;
-    const fs = filteredDs.header.achievedRateHz || filteredDs.header.requestedRateHz || 80000;
-    const dropped = filteredDs.header.droppedSamples || 0;
-    const chunkEndMs = filteredDs.timestampMs || Date.now();
+    return this.pushArrays({
+      vArr: filteredDs.vVolts,
+      iArr: filteredDs.iAmps,
+      vmvArr: filteredDs.vAdcMv,
+      imvArr: filteredDs.iAdcMv,
+      rawVVolts,
+      rawVAcRms,
+      fs: filteredDs.header.achievedRateHz || filteredDs.header.requestedRateHz || 80000,
+      chunkEndMs: filteredDs.timestampMs || Date.now(),
+      dropped: filteredDs.header.droppedSamples || 0,
+      estFreqHz,
+      transferMs: filteredDs.transferMs,
+    });
+  }
+
+  pushArrays(params: {
+    vArr: Float64Array;
+    iArr: Float64Array;
+    vmvArr: Float64Array;
+    imvArr: Float64Array;
+    rawVVolts: Float64Array;
+    rawVAcRms: number;
+    fs: number;
+    chunkEndMs: number;
+    dropped: number;
+    estFreqHz: number | null;
+    transferMs: number;
+  }): RollPoint[] {
+    const {
+      vArr,
+      iArr,
+      vmvArr,
+      imvArr,
+      rawVVolts,
+      rawVAcRms,
+      fs,
+      chunkEndMs,
+      dropped,
+      estFreqHz,
+      transferMs,
+    } = params;
+    const n = vArr.length;
     const out: RollPoint[] = [];
 
     if (n === 0 || !(fs > 0)) return out;
@@ -194,10 +233,6 @@ export class TrendAggregator {
       this.pendingDrops = carry;
     }
 
-    const vArr = filteredDs.vVolts;
-    const iArr = filteredDs.iAmps;
-    const vmvArr = filteredDs.vAdcMv;
-    const imvArr = filteredDs.iAdcMv;
     const targetSamples = Math.max(1, (fs * this.intervalMs) / 1000);
     const chunkStartMs = chunkEndMs - (n / fs) * 1000;
 
@@ -227,7 +262,7 @@ export class TrendAggregator {
           const imvx = this.prevImv + frac * (imv - this.prevImv);
           addTrap(this.acc, frac, this.prevV, vx, this.prevI, ix, this.prevVmv, vmvx, this.prevImv, imvx);
           const tPoint = chunkStartMs + ((k - 1 + frac) / fs) * 1000;
-          out.push(this.emitPoint(tPoint, estFreqHz, filteredDs.transferMs, false));
+          out.push(this.emitPoint(tPoint, estFreqHz, transferMs, false));
           addTrap(this.acc, 1 - frac, vx, v, ix, i, vmvx, vmv, imvx, imv);
         } else {
           addTrap(this.acc, 1, this.prevV, v, this.prevI, i, this.prevVmv, vmv, this.prevImv, imv);
@@ -327,7 +362,7 @@ export class TrendAggregator {
             const targetCycles = Math.max(1, Math.round(this.intervalMs / Math.max(5, estCycMs)));
             if (this.acc.cycles >= targetCycles) {
               const tPoint = chunkStartMs + ((k - 1 + frac) / fs) * 1000;
-              out.push(this.emitPoint(tPoint, estFreqHz, filteredDs.transferMs, true));
+              out.push(this.emitPoint(tPoint, estFreqHz, transferMs, true));
             }
             // Start next cycle with the remaining (1 - frac) segment
             addTrap(this.acc, 1 - frac, vx, v, ix, i, vmvx, vmv, imvx, imv);
@@ -349,7 +384,7 @@ export class TrendAggregator {
         if ((!acPresent || this.samplesSinceCrossing > fallbackTimeoutSamples) && this.acc.wSum >= targetSamples) {
           this.locked = false;
           const tPoint = chunkStartMs + (k / fs) * 1000;
-          out.push(this.emitPoint(tPoint, estFreqHz, filteredDs.transferMs, false));
+          out.push(this.emitPoint(tPoint, estFreqHz, transferMs, false));
         }
       }
 
@@ -368,4 +403,97 @@ export class TrendAggregator {
       ? this.fsHz / this.lastCycleSamples
       : null;
   }
+}
+
+/**
+ * Retroactively rebuild the trend history from a raw Uint16 slab RollWaveRing whenever
+ * the user changes the trend interval (20ms..1s) or cycle-lock toggle (CYC LOCK / FIXED).
+ */
+export function rebuildTrendFromRing(
+  ring: RollWaveRing,
+  intervalMs: TrendIntervalMs,
+  cycleLock: boolean,
+  filterCfg: SoftFilterConfig,
+  maxPoints = 180_000,
+): RollPoint[] {
+  const ringLen = ring.length;
+  const fs = ring.sampleRateHz;
+  if (ringLen < 2 || !(fs > 0)) return [];
+
+  const agg = new TrendAggregator();
+  agg.configure(intervalMs, cycleLock);
+  const freqTracker = new MainsFreqTracker(1.0);
+  const applyFilt = filterCfg.enabled && ringLen <= 2_000_000;
+  const oldestMs = ring.oldestTimeMs;
+  const oldestId = ring.oldestSampleId;
+  const gapIds = ring.gapSampleIds;
+  let gapCursor = 0;
+
+  const out: RollPoint[] = [];
+  const chunkLen = 32_768;
+
+  for (let pos = 0; pos < ringLen; pos += chunkLen) {
+    const take = Math.min(chunkLen, ringLen - pos);
+    const segStartId = oldestId + pos;
+    const segEndId = segStartId + take;
+
+    let dropped = 0;
+    while (gapCursor < gapIds.length && gapIds[gapCursor] < segStartId) gapCursor++;
+    while (gapCursor < gapIds.length && gapIds[gapCursor] < segEndId) {
+      dropped += 1;
+      gapCursor++;
+    }
+
+    const rawEng = ring.copySlice(pos, take, false);
+    const rawMv = ring.copySlice(pos, take, true);
+
+    // Quick AC RMS for zero-crossing hysteresis & DC fallback detection
+    let sumV = 0;
+    for (let k = 0; k < take; k++) sumV += rawEng.v[k];
+    const meanV = sumV / take;
+    let varV = 0;
+    for (let k = 0; k < take; k++) {
+      const d = rawEng.v[k] - meanV;
+      varV += d * d;
+    }
+    const rawVAcRms = Math.sqrt(varV / take);
+
+    const freqSnap = freqTracker.pushChunk(rawEng.v, fs, rawVAcRms, dropped);
+
+    let vArr = rawEng.v;
+    let iArr = rawEng.i;
+    let vmvArr = rawMv.v;
+    let imvArr = rawMv.i;
+    if (applyFilt) {
+      const padL = Math.min(256, pos);
+      const padR = Math.min(256, ringLen - (pos + take));
+      const padEng = ring.copySlice(pos - padL, take + padL + padR, false);
+      const filtEng = applySoftFilterArrays(padEng.v, padEng.i, fs, filterCfg);
+      vArr = filtEng.v.subarray(padL, padL + take);
+      iArr = filtEng.i.subarray(padL, padL + take);
+
+      const padMv = ring.copySlice(pos - padL, take + padL + padR, true);
+      const filtMv = applySoftFilterArrays(padMv.v, padMv.i, fs, filterCfg);
+      vmvArr = filtMv.v.subarray(padL, padL + take);
+      imvArr = filtMv.i.subarray(padL, padL + take);
+    }
+
+    const chunkEndMs = oldestMs + ((pos + take) / fs) * 1000;
+    const pts = agg.pushArrays({
+      vArr,
+      iArr,
+      vmvArr,
+      imvArr,
+      rawVVolts: rawEng.v,
+      rawVAcRms,
+      fs,
+      chunkEndMs,
+      dropped,
+      estFreqHz: freqSnap.freqHz,
+      transferMs: 0,
+    });
+    for (let j = 0; j < pts.length; j++) out.push(pts[j]);
+  }
+
+  return out.length > maxPoints ? out.slice(out.length - maxPoints) : out;
 }

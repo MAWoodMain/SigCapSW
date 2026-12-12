@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { TrendAggregator } from './trend';
-import { CaptureDataset } from './types';
+import { generateDemoDataset } from './dsp';
+import { RollWaveRing } from './rollRing';
+import { rebuildTrendFromRing, TrendAggregator } from './trend';
+import { CaptureDataset, DEFAULT_SOFT_FILTER } from './types';
 
 function makeChunk(
   id: number,
@@ -166,5 +168,25 @@ describe('TrendAggregator', () => {
       expect(p.iRms).toBeCloseTo(0.5, 3);
       expect(p.realPowerW).toBeCloseTo(12.0, 2);
     }
+  });
+
+  it('rebuilds trend points retroactively from RollWaveRing when interval or cycle-lock changes', () => {
+    const ring = new RollWaveRing(4);
+    const fsHz = 10_000;
+    // Append 1.0 second of continuous 50 Hz demo waveform
+    const ds = generateDemoDataset(1, 10_000, fsHz, 0);
+    ring.append(ds);
+
+    const pts40Locked = rebuildTrendFromRing(ring, 40, true, { ...DEFAULT_SOFT_FILTER, enabled: false });
+    const pts200Locked = rebuildTrendFromRing(ring, 200, true, { ...DEFAULT_SOFT_FILTER, enabled: false });
+    const pts200Fixed = rebuildTrendFromRing(ring, 200, false, { ...DEFAULT_SOFT_FILTER, enabled: false });
+
+    // 1.0 s @ 40 ms -> ~24-25 points; @ 200 ms -> ~4-5 points
+    expect(pts40Locked.length).toBeGreaterThanOrEqual(20);
+    expect(pts200Locked.length).toBeGreaterThanOrEqual(4);
+    expect(pts200Locked.length).toBeLessThanOrEqual(6);
+    expect(pts200Locked.every((p) => p.cycleLocked && p.cycles === 10)).toBe(true);
+    expect(pts200Fixed.every((p) => p.cycleLocked === false)).toBe(true);
+    expect(pts200Locked[1].vRms).toBeCloseTo(ds.metrics.vRms, 0);
   });
 });

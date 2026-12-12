@@ -15,7 +15,7 @@ import {
 import { ExportDataBundle } from './lib/export';
 import { RollWaveRing, RollWaveSnapshot } from './lib/rollRing';
 import { formatDurationSec } from './lib/stats';
-import { TrendAggregator } from './lib/trend';
+import { rebuildTrendFromRing, TrendAggregator } from './lib/trend';
 import {
   DEFAULT_CAPTURE_OPTS,
   DEFAULT_LIVE_INTERVAL_MS,
@@ -151,6 +151,7 @@ export const App: React.FC = () => {
     recBudgetMb: initialPrefs.recBudgetMb,
     recStopWhenFull: initialPrefs.recStopWhenFull,
     recShowFft: initialPrefs.recShowFft,
+    recSyncOverview: initialPrefs.recSyncOverview,
     fftLog: initialPrefs.fftLog,
     fftScope: initialPrefs.fftScope,
     absTimeAxis: initialPrefs.absTimeAxis,
@@ -160,9 +161,43 @@ export const App: React.FC = () => {
   }, []);
   const [waveZoom, setWaveZoom] = useState<{ start: number; end: number }>({ start: 0, end: 1 });
 
+  const trendCfgInitRef = useRef(false);
   useEffect(() => {
     trendAggRef.current.configure(graphPrefs.trendIntervalMs, graphPrefs.trendCycleLock);
     recTrendAggRef.current.configure(graphPrefs.trendIntervalMs, graphPrefs.trendCycleLock);
+
+    if (!trendCfgInitRef.current) {
+      trendCfgInitRef.current = true;
+      return;
+    }
+
+    // Retroactively recalculate existing trend histories from the stored raw Uint16 slabs
+    if (recRingRef.current.length >= 2) {
+      const rebuiltRec = rebuildTrendFromRing(
+        recRingRef.current,
+        graphPrefs.trendIntervalMs,
+        graphPrefs.trendCycleLock,
+        filterCfgRef.current,
+        REC_MAX_POINTS,
+      );
+      setRecHistory(rebuiltRec);
+    }
+
+    if (rollWaveRingRef.current.length >= 2) {
+      const oldestRawMs = rollWaveRingRef.current.oldestTimeMs;
+      const rebuiltRoll = rebuildTrendFromRing(
+        rollWaveRingRef.current,
+        graphPrefs.trendIntervalMs,
+        graphPrefs.trendCycleLock,
+        filterCfgRef.current,
+        ROLL_MAX_POINTS,
+      );
+      setRollHistory((prev) => {
+        const older = prev.filter((p) => p.tMs < oldestRawMs - 5);
+        const merged = [...older, ...rebuiltRoll];
+        return merged.length > ROLL_MAX_POINTS ? merged.slice(merged.length - ROLL_MAX_POINTS) : merged;
+      });
+    }
   }, [graphPrefs.trendIntervalMs, graphPrefs.trendCycleLock]);
 
   useEffect(() => {
@@ -243,6 +278,7 @@ export const App: React.FC = () => {
       recBudgetMb: graphPrefs.recBudgetMb,
       recStopWhenFull: graphPrefs.recStopWhenFull,
       recShowFft: graphPrefs.recShowFft,
+      recSyncOverview: graphPrefs.recSyncOverview,
       rollShowFft: graphPrefs.rollShowFft,
       rollShowP: graphPrefs.rollShowP,
       rollShowF: graphPrefs.rollShowF,
@@ -879,6 +915,7 @@ export const App: React.FC = () => {
       recBudgetMb: DEFAULT_WORKBENCH_PREFS.recBudgetMb,
       recStopWhenFull: DEFAULT_WORKBENCH_PREFS.recStopWhenFull,
       recShowFft: DEFAULT_WORKBENCH_PREFS.recShowFft,
+      recSyncOverview: DEFAULT_WORKBENCH_PREFS.recSyncOverview,
       fftLog: DEFAULT_WORKBENCH_PREFS.fftLog,
       fftScope: DEFAULT_WORKBENCH_PREFS.fftScope,
       absTimeAxis: DEFAULT_WORKBENCH_PREFS.absTimeAxis,

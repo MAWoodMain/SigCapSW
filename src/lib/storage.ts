@@ -20,6 +20,7 @@ export interface WorkbenchPrefs {
   recBudgetMb: WaveBudgetMb;
   recStopWhenFull: boolean;
   recShowFft: boolean;
+  recSyncOverview: boolean;
   rollShowFft: boolean;
   rollShowP: boolean;
   rollShowF: boolean;
@@ -62,6 +63,7 @@ export const DEFAULT_WORKBENCH_PREFS: WorkbenchPrefs = {
   recBudgetMb: 256,
   recStopWhenFull: false,
   recShowFft: false,
+  recSyncOverview: false,
   rollShowFft: true,
   rollShowP: true,
   rollShowF: false,
@@ -183,6 +185,7 @@ export function sanitizePrefs(raw: unknown): WorkbenchPrefs {
     recStopWhenFull:
       typeof r.recStopWhenFull === 'boolean' ? r.recStopWhenFull : def.recStopWhenFull,
     recShowFft: typeof r.recShowFft === 'boolean' ? r.recShowFft : def.recShowFft,
+    recSyncOverview: typeof r.recSyncOverview === 'boolean' ? r.recSyncOverview : def.recSyncOverview,
     rollShowFft: typeof r.rollShowFft === 'boolean' ? r.rollShowFft : def.rollShowFft,
     rollShowP: typeof r.rollShowP === 'boolean' ? r.rollShowP : def.rollShowP,
     rollShowF: typeof r.rollShowF === 'boolean' ? r.rollShowF : def.rollShowF,
