@@ -315,7 +315,8 @@ export const App: React.FC = () => {
         const next = [...base, pt];
         return next.length > ROLL_MAX_POINTS ? next.slice(next.length - ROLL_MAX_POINTS) : next;
       });
-      setRollWave(rollWaveRingRef.current.append(ds));
+      // Store untouched RAW samples in RollWaveRing so FLT can be toggled/tweaked retroactively!
+      setRollWave(rollWaveRingRef.current.append(rawDs));
 
       if (dropped > 0) {
         streamDropsRef.current += dropped;

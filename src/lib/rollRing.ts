@@ -131,6 +131,37 @@ export class RollWaveRing {
   }
 
   /**
+   * Copy an arbitrary contiguous logical slice [startLogical .. startLogical + count)
+   * (where 0 is the oldest sample in the ring) into fresh Float64Arrays.
+   */
+  copySlice(
+    startLogical: number,
+    count: number,
+    adcMillivolts: boolean,
+  ): { v: Float64Array; i: Float64Array } {
+    const s = Math.max(0, Math.min(this.length, startLogical));
+    const n = Math.max(0, Math.min(this.length - s, count));
+    const vOut = new Float64Array(n);
+    const iOut = new Float64Array(n);
+    if (n === 0) return { v: vOut, i: iOut };
+
+    const vSrc = adcMillivolts ? this.vAdcMv : this.vVolts;
+    const iSrc = adcMillivolts ? this.iAdcMv : this.iAmps;
+    const cap = this.capacity;
+    let phys = this.oldestPhysIndex() + s;
+    if (phys >= cap) phys -= cap;
+
+    const first = Math.min(n, cap - phys);
+    vOut.set(vSrc.subarray(phys, phys + first), 0);
+    iOut.set(iSrc.subarray(phys, phys + first), 0);
+    if (first < n) {
+      vOut.set(vSrc.subarray(0, n - first), first);
+      iOut.set(iSrc.subarray(0, n - first), first);
+    }
+    return { v: vOut, i: iOut };
+  }
+
+  /**
    * Copy the most recent `maxCount` contiguous samples into fresh Float64Arrays for FFT.
    */
   copyTail(
@@ -138,24 +169,7 @@ export class RollWaveRing {
     adcMillivolts: boolean,
   ): { v: Float64Array; i: Float64Array } {
     const count = Math.min(this.length, maxCount);
-    const vOut = new Float64Array(count);
-    const iOut = new Float64Array(count);
-    if (count === 0) return { v: vOut, i: iOut };
-
-    const vSrc = adcMillivolts ? this.vAdcMv : this.vVolts;
-    const iSrc = adcMillivolts ? this.iAdcMv : this.iAmps;
-    const cap = this.capacity;
-    let start = this.writeHead - count;
-    if (start < 0) start += cap;
-
-    const first = Math.min(count, cap - start);
-    vOut.set(vSrc.subarray(start, start + first), 0);
-    iOut.set(iSrc.subarray(start, start + first), 0);
-    if (first < count) {
-      vOut.set(vSrc.subarray(0, count - first), first);
-      iOut.set(iSrc.subarray(0, count - first), first);
-    }
-    return { v: vOut, i: iOut };
+    return this.copySlice(this.length - count, count, adcMillivolts);
   }
 
   snapshot(): RollWaveSnapshot {

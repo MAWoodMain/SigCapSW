@@ -9,7 +9,13 @@ import {
   step125Detent,
   YScaleMode,
 } from '../lib/axis';
-import { computeFft, describeSoftFilter, FftResult, resolveActiveFilterFreqs } from '../lib/dsp';
+import {
+  applySoftFilterArrays,
+  computeFft,
+  describeSoftFilter,
+  FftResult,
+  resolveActiveFilterFreqs,
+} from '../lib/dsp';
 import { ROLL_WAVE_WINDOWS_MS, RollWaveSnapshot, RollWaveWindowMs } from '../lib/rollRing';
 import { CaptureDataset, RollPoint, SoftFilterConfig } from '../lib/types';
 import { GraphViewMode } from './TopMenuBar';
@@ -177,14 +183,31 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     return adcMillivolts ? dataset.iAdcMv : dataset.iAmps;
   }, [dataset, adcMillivolts]);
 
-  // Live FFT for FFT/SPLIT (from single dataset) OR ROLL + FFT (from tail of continuous gapless rollWave, throttled ~12 Hz)
+  // Stable key for filter config so paused ROLL WAVE & FFT caches invalidate instantly on any FLT tweak
+  const filterKey = filterCfg.enabled
+    ? `1|${filterCfg.target}|${filterCfg.notchEnabled ? filterCfg.notchFreqHz : 0}|${filterCfg.notch2Enabled ? filterCfg.notch2FreqHz : 0}|${filterCfg.notchQ}|${filterCfg.autoAliasChopper ? 1 : 0}|${filterCfg.lpfEnabled ? filterCfg.lpfCutoffHz : 0}`
+    : '0';
+
+  // Live FFT for FFT/SPLIT (from single dataset) OR ROLL + FFT (from raw tail of rollWave + on-the-fly FLT)
   const rollFftCacheRef = useRef<{
     tMs: number;
     version: number;
     adcMv: boolean;
+    fKey: string;
     v: FftResult | null;
     i: FftResult | null;
-  }>({ tMs: 0, version: -1, adcMv: false, v: null, i: null });
+  }>({ tMs: 0, version: -1, adcMv: false, fKey: '', v: null, i: null });
+
+  // Cached filtered slice for ROLL WAVE so mouse-hover crosshair never recomputes filtfilt
+  const rollWaveFiltCacheRef = useRef<{
+    version: number;
+    baseLog: number;
+    visCount: number;
+    adcMv: boolean;
+    fKey: string;
+    v: Float64Array;
+    i: Float64Array;
+  } | null>(null);
 
   const { fftV, fftI, fftFsHz } = useMemo(() => {
     if (viewMode === 'time') {
@@ -200,15 +223,17 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         !cache.v ||
         !cache.i ||
         cache.adcMv !== adcMillivolts ||
+        cache.fKey !== filterKey ||
         (cache.version !== rollWave.version && (now - cache.tMs >= 80 || !liveRunning));
       if (!needRecompute) {
         return { fftV: cache.v, fftI: cache.i, fftFsHz: rollWave.sampleRateHz || fsHz };
       }
-      const { v: tailV, i: tailI } = rollWave.ring.copyTail(8192, adcMillivolts);
       const rFs = rollWave.sampleRateHz || fsHz;
+      const rawTail = rollWave.ring.copyTail(8192, adcMillivolts);
+      const { v: tailV, i: tailI } = applySoftFilterArrays(rawTail.v, rawTail.i, rFs, filterCfg);
       const v = computeFft(tailV, rFs, 8192);
       const i = computeFft(tailI, rFs, 8192);
-      rollFftCacheRef.current = { tMs: now, version: rollWave.version, adcMv: adcMillivolts, v, i };
+      rollFftCacheRef.current = { tMs: now, version: rollWave.version, adcMv: adcMillivolts, fKey: filterKey, v, i };
       return { fftV: v, fftI: i, fftFsHz: rFs };
     }
     if (!vSeries || !iSeries) {
@@ -219,7 +244,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       fftI: computeFft(iSeries, fsHz, 8192),
       fftFsHz: fsHz,
     };
-  }, [viewMode, rollShowFft, rollWave, adcMillivolts, liveRunning, vSeries, iSeries, fsHz]);
+  }, [viewMode, rollShowFft, rollWave, adcMillivolts, filterKey, filterCfg, liveRunning, vSeries, iSeries, fsHz]);
 
   const [cursorInfo, setCursorInfo] = useState<string>('Scroll to zoom · Drag to pan · Double-click to fit');
 
@@ -1015,17 +1040,57 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         return p >= cap ? p - cap : p;
       };
 
+      // Non-destructive on-the-fly soft filtering on the contiguous visible slice (+ 256-sample margins)
+      const filtLimit = liveRunning ? 65_536 : 250_000;
+      const canFilterSlice = filterCfg.enabled && visCount <= filtLimit;
+      const skippedLiveFilt = filterCfg.enabled && !canFilterSlice;
+      let filtVArr: Float64Array | null = null;
+      let filtIArr: Float64Array | null = null;
+      if (canFilterSlice) {
+        const fc = rollWaveFiltCacheRef.current;
+        if (
+          fc &&
+          fc.version === rollWave.version &&
+          fc.baseLog === baseLog &&
+          fc.visCount === visCount &&
+          fc.adcMv === adcMillivolts &&
+          fc.fKey === filterKey
+        ) {
+          filtVArr = fc.v;
+          filtIArr = fc.i;
+        } else {
+          const padLft = Math.min(256, baseLog);
+          const padRgt = Math.min(256, ringLen - (baseLog + visCount));
+          const rawSlice = ring.copySlice(baseLog - padLft, visCount + padLft + padRgt, adcMillivolts);
+          const filtered = applySoftFilterArrays(rawSlice.v, rawSlice.i, wFs, filterCfg);
+          filtVArr = filtered.v.subarray(padLft, padLft + visCount);
+          filtIArr = filtered.i.subarray(padLft, padLft + visCount);
+          rollWaveFiltCacheRef.current = {
+            version: rollWave.version,
+            baseLog,
+            visCount,
+            adcMv: adcMillivolts,
+            fKey: filterKey,
+            v: filtVArr,
+            i: filtIArr,
+          };
+        }
+      }
+
+      const vAt = filtVArr ? (k: number) => filtVArr![k] : (k: number) => wV[physAt(k)];
+      const iAt = filtIArr ? (k: number) => filtIArr![k] : (k: number) => wI[physAt(k)];
+
       const vMean = acCoupling
         ? (() => {
             let s = 0;
-            for (let k = 0; k < visCount; k++) s += wV[physAt(k)];
+            for (let k = 0; k < visCount; k++) s += vAt(k);
             return s / visCount;
           })()
         : 0;
       const iMean = acCoupling
         ? (() => {
             let s = 0;
-            for (let k = 0; k < visCount; k++) s += wI[physAt(k)];
+            for (let k = 0; k < visCount; k++) s += iAt(k);
             return s / visCount;
           })()
         : 0;
@@ -1033,9 +1098,8 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       let vRawMin = Infinity, vRawMax = -Infinity;
       let iRawMin = Infinity, iRawMax = -Infinity;
       for (let k = 0; k < visCount; k++) {
-        const p = physAt(k);
-        const vv = wV[p] - vMean;
-        const ii = wI[p] - iMean;
+        const vv = vAt(k) - vMean;
+        const ii = iAt(k) - iMean;
         if (vv < vRawMin) vRawMin = vv;
         if (vv > vRawMax) vRawMax = vv;
         if (ii < iRawMin) iRawMin = ii;
@@ -1077,14 +1141,14 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       ctx.rect(padL, plotTop, pw, plotH);
       ctx.clip();
 
-      const drawWave = (arr: Float64Array, dc: number, ax: AxisScale, color: string, lw: number) => {
+      const drawWave = (getter: (k: number) => number, dc: number, ax: AxisScale, color: string, lw: number) => {
         ctx.strokeStyle = color;
         ctx.lineWidth = lw;
         ctx.beginPath();
         if (visCount <= pw * 2) {
           for (let k = 0; k < visCount; k++) {
             const x = padL + (k / Math.max(1, visCount - 1)) * pw;
-            const y = yOf(arr[physAt(k)] - dc, ax);
+            const y = yOf(getter(k) - dc, ax);
             if (k === 0) ctx.moveTo(x, y);
             else ctx.lineTo(x, y);
           }
@@ -1095,7 +1159,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
             let lo = Infinity;
             let hi = -Infinity;
             for (let k = a; k <= b; k++) {
-              const v = arr[physAt(k)] - dc;
+              const v = getter(k) - dc;
               if (v < lo) lo = v;
               if (v > hi) hi = v;
             }
@@ -1107,8 +1171,8 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         ctx.stroke();
       };
 
-      if (showV) drawWave(wV, vMean, vAxis, colV, 1.5);
-      if (showI) drawWave(wI, iMean, iAxis, colI, 1.4);
+      if (showV) drawWave(vAt, vMean, vAxis, colV, 1.5);
+      if (showI) drawWave(iAt, iMean, iAxis, colI, 1.4);
 
       if (ring.gapSampleIds.length > 0) {
         const colErr = getVar('--status-error', '#ef4444');
@@ -1142,16 +1206,16 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
 
       const winLbl = rollWaveWindowMs >= 1000 ? `${rollWaveWindowMs / 1000}s` : `${rollWaveWindowMs}ms`;
       let waveCursor =
-        `Rolling waveform (${winLbl}) · ${formatAxisTick(vAxis.step, vAxis.step, `${vUnit}/div`)} · ` +
+        `Rolling waveform (${winLbl}${skippedLiveFilt ? ', raw >65k live' : ''}) · ` +
+        `${formatAxisTick(vAxis.step, vAxis.step, `${vUnit}/div`)} · ` +
         `${visCount.toLocaleString()} / ${ringLen.toLocaleString()} pts @ ${(wFs / 1000).toFixed(1)} kSPS`;
 
       if (hover && hover.yFrac * H >= plotTop && hover.yFrac * H <= plotTop + plotH) {
         const hx = Math.max(padL, Math.min(W - padR, hover.xFrac * W));
         const frac = (hx - padL) / pw;
         const kRel = Math.max(0, Math.min(visCount - 1, Math.round(frac * (visCount - 1))));
-        const pIdx = physAt(kRel);
-        const vVal = wV[pIdx] - vMean;
-        const iVal = wI[pIdx] - iMean;
+        const vVal = vAt(kRel) - vMean;
+        const iVal = iAt(kRel) - iMean;
 
         ctx.save();
         ctx.strokeStyle = textPrim;
@@ -1178,7 +1242,9 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
 
         const agoMs = ((winLen - 1 - (idx0 + kRel)) / wFs) * 1000;
         const tStr = agoMs >= 1000 ? `-${(agoMs / 1000).toFixed(4)} s` : `-${agoMs.toFixed(3)} ms`;
-        const pW = ring.vVolts[pIdx] * ring.iAmps[pIdx];
+        const pW = adcMillivolts
+          ? ring.vVolts[physAt(kRel)] * ring.iAmps[physAt(kRel)]
+          : vAt(kRel) * iAt(kRel);
         waveCursor = `${tStr} · V=${vVal.toFixed(2)} ${vUnit} · I=${iVal.toFixed(4)} ${iUnit} · P=${pW.toFixed(2)} W`;
       }
 
@@ -1393,6 +1459,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     acCoupling,
     adcMillivolts,
     filterCfg,
+    filterKey,
     yScaleMode,
     manualY,
     showV,

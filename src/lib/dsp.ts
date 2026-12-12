@@ -790,15 +790,8 @@ function applyStages(arr: Float64Array, stages: BiquadCoeffs[]): Float64Array {
   return cur;
 }
 
-/**
- * Apply configured zero-phase software DSP filters to a CaptureDataset and recompute
- * all RMS / power / ADC noise metrics without mutating the raw capture.
- */
-export function applySoftFilter(ds: CaptureDataset, cfg: SoftFilterConfig): CaptureDataset {
-  if (!cfg.enabled) return ds;
-  const fsHz = ds.header.achievedRateHz || ds.header.requestedRateHz || 1000;
+function buildFilterStages(cfg: SoftFilterConfig, fsHz: number): BiquadCoeffs[] {
   const { notch1Hz, notch2Hz, lpfHz } = resolveActiveFilterFreqs(cfg, fsHz);
-
   const stages: BiquadCoeffs[] = [];
   if (notch1Hz !== null) {
     const c = designNotchBiquad(notch1Hz, fsHz, cfg.notchQ);
@@ -812,6 +805,39 @@ export function applySoftFilter(ds: CaptureDataset, cfg: SoftFilterConfig): Capt
     const c = designButterworthLpfBiquad(lpfHz, fsHz);
     if (c) stages.push(c);
   }
+  return stages;
+}
+
+/**
+ * Apply configured zero-phase software DSP filters directly to (V, I) sample arrays
+ * (used for non-destructive on-the-fly filtering of raw rolling waveform slices & live FFT).
+ */
+export function applySoftFilterArrays(
+  vSrc: Float64Array,
+  iSrc: Float64Array,
+  fsHz: number,
+  cfg: SoftFilterConfig,
+): { v: Float64Array; i: Float64Array } {
+  if (!cfg.enabled) return { v: vSrc, i: iSrc };
+  const stages = buildFilterStages(cfg, fsHz);
+  if (stages.length === 0) return { v: vSrc, i: iSrc };
+
+  const filtV = cfg.target === 'both' || cfg.target === 'v';
+  const filtI = cfg.target === 'both' || cfg.target === 'i';
+  return {
+    v: filtV ? applyStages(vSrc, stages) : vSrc,
+    i: filtI ? applyStages(iSrc, stages) : iSrc,
+  };
+}
+
+/**
+ * Apply configured zero-phase software DSP filters to a CaptureDataset and recompute
+ * all RMS / power / ADC noise metrics without mutating the raw capture.
+ */
+export function applySoftFilter(ds: CaptureDataset, cfg: SoftFilterConfig): CaptureDataset {
+  if (!cfg.enabled) return ds;
+  const fsHz = ds.header.achievedRateHz || ds.header.requestedRateHz || 1000;
+  const stages = buildFilterStages(cfg, fsHz);
 
   if (stages.length === 0) return ds;
 

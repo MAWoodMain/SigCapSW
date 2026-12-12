@@ -359,6 +359,8 @@ describe('DSP metrics & FFT', () => {
     expect(snap.length).toBe(30);
     const tail = ring.copyTail(8, false);
     expect(Array.from(tail.v)).toEqual([22, 23, 24, 25, 26, 27, 28, 29]);
+    const mid = ring.copySlice(8, 6, false);
+    expect(Array.from(mid.v)).toEqual([8, 9, 10, 11, 12, 13]);
     expect(ring.gapSampleIds).toEqual([10]);
   });
 });
