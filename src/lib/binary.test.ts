@@ -19,6 +19,7 @@ import {
   foldAliasFreq,
   generateDemoDataset,
 } from './dsp';
+import { RollWaveRing } from './rollRing';
 import { DEFAULT_SOFT_FILTER } from './types';
 
 function makeSyntheticBinary(pairs: Array<[number, number]>, rateHz = 100000): Uint8Array {
@@ -339,5 +340,25 @@ describe('DSP metrics & FFT', () => {
     if (postGapSnap.freqHz !== null) {
       expect(Math.abs(postGapSnap.freqHz - targetHz)).toBeLessThan(0.05);
     }
+  });
+
+  it('maintains sample order and gap markers across wraparound in RollWaveRing', () => {
+    const ring = new RollWaveRing(16);
+    const makeChunk = (startVal: number, len: number, dropped = 0) => {
+      const ds = generateDemoDataset(1, len, 1000, 0);
+      for (let i = 0; i < len; i++) {
+        ds.vVolts[i] = startVal + i;
+        ds.iAmps[i] = (startVal + i) * 0.1;
+      }
+      ds.header.droppedSamples = dropped;
+      return ds;
+    };
+    ring.append(makeChunk(0, 10, 0));
+    ring.append(makeChunk(10, 10, 5)); // gap recorded at sampleId=10
+    const snap = ring.append(makeChunk(20, 10, 0));
+    expect(snap.length).toBe(30);
+    const tail = ring.copyTail(8, false);
+    expect(Array.from(tail.v)).toEqual([22, 23, 24, 25, 26, 27, 28, 29]);
+    expect(ring.gapSampleIds).toEqual([10]);
   });
 });

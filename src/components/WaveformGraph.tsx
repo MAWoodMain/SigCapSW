@@ -10,13 +10,14 @@ import {
   YScaleMode,
 } from '../lib/axis';
 import { computeFft, describeSoftFilter, FftResult, resolveActiveFilterFreqs } from '../lib/dsp';
-import { CaptureDataset, RollPoint, RollWaveBuffer, SoftFilterConfig } from '../lib/types';
+import { ROLL_WAVE_WINDOWS_MS, RollWaveSnapshot, RollWaveWindowMs } from '../lib/rollRing';
+import { CaptureDataset, RollPoint, SoftFilterConfig } from '../lib/types';
 import { GraphViewMode } from './TopMenuBar';
 
 interface WaveformGraphProps {
   dataset: CaptureDataset | null;
   rollHistory: RollPoint[];
-  rollWave: RollWaveBuffer | null;
+  rollWave: RollWaveSnapshot | null;
   rollHz: number;
   streamGapless: boolean;
   streamTotalDrops: number;
@@ -108,6 +109,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   const [rollShowFft, setRollShowFft] = useState(true);
   const [rollSubMode, setRollSubMode] = useState<'trend' | 'wave'>('trend');
   const [rollWindowSec, setRollWindowSec] = useState<10 | 30 | 60 | 300>(30);
+  const [rollWaveWindowMs, setRollWaveWindowMs] = useState<RollWaveWindowMs>(250);
   const [rollClockMs, setRollClockMs] = useState<number>(() => Date.now());
   const [fftLog, setFftLog] = useState(true);
   const [zoom, setZoom] = useState<{ start: number; end: number }>({ start: 0, end: 1 });
@@ -177,11 +179,11 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   // Live FFT for FFT/SPLIT (from single dataset) OR ROLL + FFT (from tail of continuous gapless rollWave, throttled ~12 Hz)
   const rollFftCacheRef = useRef<{
     tMs: number;
-    src: RollWaveBuffer | null;
+    version: number;
     adcMv: boolean;
     v: FftResult | null;
     i: FftResult | null;
-  }>({ tMs: 0, src: null, adcMv: false, v: null, i: null });
+  }>({ tMs: 0, version: -1, adcMv: false, v: null, i: null });
 
   const { fftV, fftI, fftFsHz } = useMemo(() => {
     if (viewMode === 'time') {
@@ -197,19 +199,15 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         !cache.v ||
         !cache.i ||
         cache.adcMv !== adcMillivolts ||
-        (cache.src !== rollWave && (now - cache.tMs >= 80 || !liveRunning));
+        (cache.version !== rollWave.version && (now - cache.tMs >= 80 || !liveRunning));
       if (!needRecompute) {
         return { fftV: cache.v, fftI: cache.i, fftFsHz: rollWave.sampleRateHz || fsHz };
       }
-      const wV = adcMillivolts ? rollWave.vAdcMv : rollWave.vVolts;
-      const wI = adcMillivolts ? rollWave.iAdcMv : rollWave.iAmps;
-      const start = Math.max(0, rollWave.length - 8192);
-      const tailV = start > 0 ? wV.subarray(start, rollWave.length) : wV;
-      const tailI = start > 0 ? wI.subarray(start, rollWave.length) : wI;
+      const { v: tailV, i: tailI } = rollWave.ring.copyTail(8192, adcMillivolts);
       const rFs = rollWave.sampleRateHz || fsHz;
       const v = computeFft(tailV, rFs, 8192);
       const i = computeFft(tailI, rFs, 8192);
-      rollFftCacheRef.current = { tMs: now, src: rollWave, adcMv: adcMillivolts, v, i };
+      rollFftCacheRef.current = { tMs: now, version: rollWave.version, adcMv: adcMillivolts, v, i };
       return { fftV: v, fftI: i, fftFsHz: rFs };
     }
     if (!vSeries || !iSeries) {
@@ -995,30 +993,56 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         return;
       }
 
-      const wV = adcMillivolts ? rollWave.vAdcMv : rollWave.vVolts;
-      const wI = adcMillivolts ? rollWave.iAdcMv : rollWave.iAmps;
-      const n = rollWave.length;
-      const idx0 = Math.max(0, Math.floor(zoom.start * (n - 1)));
-      const idx1 = Math.min(n - 1, Math.max(idx0 + 1, Math.ceil(zoom.end * (n - 1))));
+      const ring = rollWave.ring;
+      const wV = adcMillivolts ? ring.vAdcMv : ring.vVolts;
+      const wI = adcMillivolts ? ring.iAdcMv : ring.iAmps;
+      const cap = ring.capacity;
+      const ringLen = ring.length;
+      const oldestPhys = ring.oldestPhysIndex();
+      const wFs = ring.sampleRateHz || 20000;
+
+      const targetWinPts = Math.max(2, Math.round((wFs * rollWaveWindowMs) / 1000));
+      const winLen = Math.min(ringLen, targetWinPts);
+      const winBase = ringLen - winLen; // logical offset from oldest retained sample
+      const idx0 = Math.max(0, Math.floor(zoom.start * (winLen - 1)));
+      const idx1 = Math.min(winLen - 1, Math.max(idx0 + 1, Math.ceil(zoom.end * (winLen - 1))));
       const visCount = idx1 - idx0 + 1;
+      const baseLog = winBase + idx0;
+
+      const physAt = (k: number) => {
+        const p = oldestPhys + baseLog + k;
+        return p >= cap ? p - cap : p;
+      };
 
       const vMean = acCoupling
         ? (() => {
             let s = 0;
-            for (let k = idx0; k <= idx1; k++) s += wV[k];
+            for (let k = 0; k < visCount; k++) s += wV[physAt(k)];
             return s / visCount;
           })()
         : 0;
       const iMean = acCoupling
         ? (() => {
             let s = 0;
-            for (let k = idx0; k <= idx1; k++) s += wI[k];
+            for (let k = 0; k < visCount; k++) s += wI[physAt(k)];
             return s / visCount;
           })()
         : 0;
 
-      const [vRawMin, vRawMax] = seriesMinMax(wV, idx0, idx1, vMean);
-      const [iRawMin, iRawMax] = seriesMinMax(wI, idx0, idx1, iMean);
+      let vRawMin = Infinity, vRawMax = -Infinity;
+      let iRawMin = Infinity, iRawMax = -Infinity;
+      for (let k = 0; k < visCount; k++) {
+        const p = physAt(k);
+        const vv = wV[p] - vMean;
+        const ii = wI[p] - iMean;
+        if (vv < vRawMin) vRawMin = vv;
+        if (vv > vRawMax) vRawMax = vv;
+        if (ii < iRawMin) iRawMin = ii;
+        if (ii > iRawMax) iRawMax = ii;
+      }
+      if (!Number.isFinite(vRawMin)) { vRawMin = -1; vRawMax = 1; }
+      if (!Number.isFinite(iRawMin)) { iRawMin = -1; iRawMax = 1; }
+
       const vAxis = computeNiceYAxis(vRawMin, vRawMax, yScaleMode, {
         minHalfSpan: adcMillivolts ? 0.5 : 1.0,
         lockedBounds: [manualY.vMin, manualY.vMax],
@@ -1030,14 +1054,16 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       });
       lastYBoundsRef.current = { vMin: vAxis.min, vMax: vAxis.max, iMin: iAxis.min, iMax: iAxis.max };
 
-      const wFs = rollWave.sampleRateHz || 20000;
-      const tStartAgoMs = -((idx1 - idx0) / wFs) * 1000;
-      const tEndAgoMs = -((n - 1 - idx1) / wFs) * 1000;
-      const xTicks = computeNiceXTicks(tStartAgoMs + tEndAgoMs, tEndAgoMs, 5);
-      const xSpan = Math.max(1e-6, tEndAgoMs - (tStartAgoMs + tEndAgoMs));
+      const tLeftAgoMs = -((winLen - 1 - idx0) / wFs) * 1000;
+      const tRightAgoMs = -((winLen - 1 - idx1) / wFs) * 1000;
+      const useSec = tRightAgoMs - tLeftAgoMs >= 900;
+      const xScale = useSec ? 1e-3 : 1;
+      const xUnit = useSec ? 's' : 'ms';
+      const xTicks = computeNiceXTicks(tLeftAgoMs * xScale, tRightAgoMs * xScale, 5);
+      const xSpan = Math.max(1e-6, (tRightAgoMs - tLeftAgoMs) * xScale);
       const xItems = xTicks.ticks.map((v) => ({
-        frac: (v - (tStartAgoMs + tEndAgoMs)) / xSpan,
-        label: Math.abs(v) < xTicks.step * 1e-6 ? 'NOW' : formatAxisTick(v, xTicks.step, 'ms'),
+        frac: (v - tLeftAgoMs * xScale) / xSpan,
+        label: Math.abs(v) < xTicks.step * 1e-6 ? 'NOW' : formatAxisTick(v, xTicks.step, xUnit),
       }));
 
       drawNiceGrid(plotTop, plotH, vAxis.divCount, xItems.map((x) => x.frac));
@@ -1055,20 +1081,20 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         ctx.lineWidth = lw;
         ctx.beginPath();
         if (visCount <= pw * 2) {
-          for (let k = idx0; k <= idx1; k++) {
-            const x = padL + ((k - idx0) / Math.max(1, visCount - 1)) * pw;
-            const y = yOf(arr[k] - dc, ax);
-            if (k === idx0) ctx.moveTo(x, y);
+          for (let k = 0; k < visCount; k++) {
+            const x = padL + (k / Math.max(1, visCount - 1)) * pw;
+            const y = yOf(arr[physAt(k)] - dc, ax);
+            if (k === 0) ctx.moveTo(x, y);
             else ctx.lineTo(x, y);
           }
         } else {
           for (let px = 0; px < pw; px++) {
-            const a = idx0 + Math.floor((px / pw) * visCount);
-            const b = Math.min(idx1, idx0 + Math.floor(((px + 1) / pw) * visCount));
+            const a = Math.floor((px / pw) * visCount);
+            const b = Math.min(visCount - 1, Math.floor(((px + 1) / pw) * visCount));
             let lo = Infinity;
             let hi = -Infinity;
             for (let k = a; k <= b; k++) {
-              const v = arr[k] - dc;
+              const v = arr[physAt(k)] - dc;
               if (v < lo) lo = v;
               if (v > hi) hi = v;
             }
@@ -1083,11 +1109,13 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       if (showV) drawWave(wV, vMean, vAxis, colV, 1.5);
       if (showI) drawWave(wI, iMean, iAxis, colI, 1.4);
 
-      if (rollWave.gapOffsets.length > 0) {
+      if (ring.gapSampleIds.length > 0) {
         const colErr = getVar('--status-error', '#ef4444');
-        for (const gIdx of rollWave.gapOffsets) {
-          if (gIdx < idx0 || gIdx > idx1) continue;
-          const gx = padL + ((gIdx - idx0) / Math.max(1, visCount - 1)) * pw;
+        const visStartSampleId = ring.totalWritten - ringLen + baseLog;
+        const visEndSampleId = visStartSampleId + visCount - 1;
+        for (const gId of ring.gapSampleIds) {
+          if (gId < visStartSampleId || gId > visEndSampleId) continue;
+          const gx = padL + ((gId - visStartSampleId) / Math.max(1, visCount - 1)) * pw;
           ctx.save();
           ctx.strokeStyle = colErr;
           ctx.lineWidth = 1.6;
@@ -1111,8 +1139,10 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       drawYAxisLabels(plotTop, plotH, iAxis, 'right', iUnit, showI ? colI : textMuted);
       drawXTickLabels(plotTop, plotH, xItems);
 
+      const winLbl = rollWaveWindowMs >= 1000 ? `${rollWaveWindowMs / 1000}s` : `${rollWaveWindowMs}ms`;
       let waveCursor =
-        `Rolling waveform tape · ${formatAxisTick(vAxis.step, vAxis.step, `${vUnit}/div`)} · ${n.toLocaleString()} pts @ ${(wFs / 1000).toFixed(1)} kSPS`;
+        `Rolling waveform (${winLbl}) · ${formatAxisTick(vAxis.step, vAxis.step, `${vUnit}/div`)} · ` +
+        `${visCount.toLocaleString()} / ${ringLen.toLocaleString()} pts @ ${(wFs / 1000).toFixed(1)} kSPS`;
       if (rollShowFft) {
         const fftCur = renderFftPane(fftV, fftI, fftFsHz, rollFftTop, rollFftH, vUnit, iUnit);
         if (fftCur) waveCursor = fftCur;
@@ -1315,6 +1345,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     rollWave,
     rollSubMode,
     rollWindowSec,
+    rollWaveWindowMs,
     rollClockMs,
     rollShowP,
     rollShowF,
@@ -1513,8 +1544,8 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
                   +FFT
                 </button>
               </div>
-              {rollSubMode === 'trend' && (
-                <div className="seg-group" role="group" aria-label="Rolling window">
+              {rollSubMode === 'trend' ? (
+                <div className="seg-group" role="group" aria-label="Rolling trend window">
                   {([10, 30, 60, 300] as const).map((sec) => (
                     <button
                       key={sec}
@@ -1522,6 +1553,22 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
                       onClick={() => setRollWindowSec(sec)}
                     >
                       {sec >= 60 ? `${sec / 60}m` : `${sec}s`}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="seg-group" role="group" aria-label="Rolling waveform window">
+                  {ROLL_WAVE_WINDOWS_MS.map((ms) => (
+                    <button
+                      key={ms}
+                      className={`seg-btn ${rollWaveWindowMs === ms ? 'active' : ''}`}
+                      onClick={() => {
+                        setRollWaveWindowMs(ms);
+                        setZoom({ start: 0, end: 1 });
+                      }}
+                      title={`Display last ${ms >= 1000 ? `${ms / 1000} s` : `${ms} ms`} of continuous waveform ring`}
+                    >
+                      {ms >= 1000 ? `${ms / 1000}s` : `${ms}ms`}
                     </button>
                   ))}
                 </div>

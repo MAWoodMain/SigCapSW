@@ -13,6 +13,7 @@ import {
   estimateMainsFrequency,
   MainsFreqTracker,
 } from './lib/dsp';
+import { RollWaveRing, RollWaveSnapshot } from './lib/rollRing';
 import {
   ContinuousStreamUnsupportedError,
   DemoTransport,
@@ -30,7 +31,6 @@ import {
   LogEntry,
   MainsFreqSnapshot,
   RollPoint,
-  RollWaveBuffer,
   SoftFilterConfig,
   TransportKind,
   WifiStatus,
@@ -38,46 +38,6 @@ import {
 
 const ROLL_MAX_AGE_MS = 5.5 * 60 * 1000;
 const ROLL_MAX_POINTS = 4000;
-const ROLL_WAVE_CAP = 16384;
-
-function appendRollWave(prev: RollWaveBuffer | null, ds: CaptureDataset): RollWaveBuffer {
-  const fs = ds.header.achievedRateHz || ds.header.requestedRateHz || 80000;
-  const nNew = ds.vVolts.length;
-  // Reset tape if sample rate changed significantly (>20%)
-  const sameRate = prev && Math.abs(prev.sampleRateHz - fs) / Math.max(1, fs) < 0.2;
-  const oldLen = sameRate && prev ? prev.length : 0;
-  const total = Math.min(ROLL_WAVE_CAP, oldLen + nNew);
-  const keepOld = Math.max(0, total - nNew);
-  const oldStart = oldLen - keepOld;
-  const newStart = Math.max(0, nNew - total);
-  const takeNew = total - keepOld;
-
-  const vVolts = new Float64Array(total);
-  const iAmps = new Float64Array(total);
-  const vAdcMv = new Float64Array(total);
-  const iAdcMv = new Float64Array(total);
-  const gapOffsets: number[] = [];
-
-  if (sameRate && prev && keepOld > 0) {
-    vVolts.set(prev.vVolts.subarray(oldStart, oldLen), 0);
-    iAmps.set(prev.iAmps.subarray(oldStart, oldLen), 0);
-    vAdcMv.set(prev.vAdcMv.subarray(oldStart, oldLen), 0);
-    iAdcMv.set(prev.iAdcMv.subarray(oldStart, oldLen), 0);
-    for (const g of prev.gapOffsets) {
-      const shifted = g - oldStart;
-      if (shifted >= 0 && shifted < keepOld) gapOffsets.push(shifted);
-    }
-  }
-  if (ds.header.droppedSamples > 0) {
-    gapOffsets.push(keepOld);
-  }
-  vVolts.set(ds.vVolts.subarray(newStart, newStart + takeNew), keepOld);
-  iAmps.set(ds.iAmps.subarray(newStart, newStart + takeNew), keepOld);
-  vAdcMv.set(ds.vAdcMv.subarray(newStart, newStart + takeNew), keepOld);
-  iAdcMv.set(ds.iAdcMv.subarray(newStart, newStart + takeNew), keepOld);
-
-  return { vVolts, iAmps, vAdcMv, iAdcMv, length: total, sampleRateHz: fs, gapOffsets };
-}
 
 const LS_THEME = 'sigcap.theme';
 const LS_CONTRAST = 'sigcap.contrast';
@@ -126,7 +86,8 @@ export const App: React.FC = () => {
   const [adcRegs, setAdcRegs] = useState<AdcRegsResponse | null>(null);
   const [dataset, setDataset] = useState<CaptureDataset | null>(null);
   const [rollHistory, setRollHistory] = useState<RollPoint[]>([]);
-  const [rollWave, setRollWave] = useState<RollWaveBuffer | null>(null);
+  const rollWaveRingRef = useRef<RollWaveRing>(new RollWaveRing());
+  const [rollWave, setRollWave] = useState<RollWaveSnapshot | null>(null);
   const [rollHz, setRollHz] = useState<number>(0);
   const [streamGapless, setStreamGapless] = useState<boolean>(false);
   const [streamFallback, setStreamFallback] = useState<boolean>(false);
@@ -264,6 +225,7 @@ export const App: React.FC = () => {
     setStatus(null);
     setAdcRegs(null);
     setRollHistory([]);
+    rollWaveRingRef.current.clear();
     setRollWave(null);
     setRollHz(0);
     setStreamGapless(false);
@@ -353,7 +315,7 @@ export const App: React.FC = () => {
         const next = [...base, pt];
         return next.length > ROLL_MAX_POINTS ? next.slice(next.length - ROLL_MAX_POINTS) : next;
       });
-      setRollWave((prev) => appendRollWave(prev, ds));
+      setRollWave(rollWaveRingRef.current.append(ds));
 
       if (dropped > 0) {
         streamDropsRef.current += dropped;
@@ -635,6 +597,7 @@ export const App: React.FC = () => {
 
   const handleClearRoll = useCallback(() => {
     setRollHistory([]);
+    rollWaveRingRef.current.clear();
     setRollWave(null);
     setRollHz(0);
     setStreamTotalDrops(0);
