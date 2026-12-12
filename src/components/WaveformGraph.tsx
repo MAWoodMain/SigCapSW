@@ -152,8 +152,18 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   const [zoom, setZoom] = useState<{ start: number; end: number }>({ start: 0, end: 1 });
   const [fftZoom, setFftZoom] = useState<{ start: number; end: number }>({ start: 0, end: 1 });
   const [hover, setHover] = useState<{ xFrac: number; yFrac: number } | null>(null);
+  const [dragSel, setDragSel] = useState<{ target: 'wave' | 'fft'; x0Frac: number; x1Frac: number } | null>(null);
+  const [isPanning, setIsPanning] = useState(false);
   const [sizeTick, setSizeTick] = useState(0);
-  const dragRef = useRef<{ target: 'wave' | 'fft'; startX: number; startZoom: { start: number; end: number } } | null>(null);
+  const dragRef = useRef<{
+    mode: 'select' | 'pan';
+    target: 'wave' | 'fft';
+    startX: number;
+    startFrac: number;
+    curFrac: number;
+    movedPx: number;
+    startZoom: { start: number; end: number };
+  } | null>(null);
 
   // Track last rendered V & I Y-bounds so clicking LOCK snapshots them seamlessly
   const lastYBoundsRef = useRef<{ vMin: number; vMax: number; iMin: number; iMax: number }>({
@@ -277,7 +287,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     };
   }, [viewMode, rollShowFft, rollWave, adcMillivolts, filterKey, filterCfg, liveRunning, vSeries, iSeries, fsHz]);
 
-  const [cursorInfo, setCursorInfo] = useState<string>('Scroll to zoom · Drag to pan · Double-click to fit');
+  const [cursorInfo, setCursorInfo] = useState<string>('Drag to zoom X · Shift+drag to pan · Scroll to zoom · Double-click to fit');
 
   // Step locked Y-bounds up or down by one clean 1-2-5 detent around center (or 0 if anchored at 0)
   const stepLockedY = (dir: 1 | -1) => {
@@ -479,6 +489,61 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       }
     };
 
+    const formatSpanSec = (dtSec: number): string => {
+      if (dtSec >= 1) return `${dtSec.toFixed(3)} s`;
+      if (dtSec >= 1e-3) return `${(dtSec * 1e3).toFixed(2)} ms`;
+      return `${(dtSec * 1e6).toFixed(1)} µs`;
+    };
+
+    const drawDragSelection = (
+      top: number,
+      height: number,
+      x0Frac: number,
+      x1Frac: number,
+      spanLabel: string,
+    ) => {
+      const lo = Math.max(0, Math.min(1, Math.min(x0Frac, x1Frac)));
+      const hi = Math.max(0, Math.min(1, Math.max(x0Frac, x1Frac)));
+      const x0 = padL + lo * pw;
+      const x1 = padL + hi * pw;
+      if (x1 - x0 < 3) return;
+      ctx.save();
+      ctx.fillStyle = colV;
+      ctx.globalAlpha = 0.16;
+      ctx.fillRect(x0, top, x1 - x0, height);
+      ctx.globalAlpha = 0.9;
+      ctx.strokeStyle = colV;
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(x0, top);
+      ctx.lineTo(x0, top + height);
+      ctx.moveTo(x1, top);
+      ctx.lineTo(x1, top + height);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const pillText = `Δ ${spanLabel}`;
+      ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+      const tw = ctx.measureText(pillText).width;
+      const pillW = tw + 12;
+      const pillH = 18;
+      const midX = (x0 + x1) * 0.5;
+      const px = Math.max(padL + 4, Math.min(W - padR - pillW - 4, midX - pillW * 0.5));
+      const py = top + 6;
+      ctx.globalAlpha = 0.92;
+      ctx.fillStyle = bg;
+      ctx.fillRect(px, py, pillW, pillH);
+      ctx.strokeStyle = colV;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(px, py, pillW, pillH);
+      ctx.fillStyle = textPrim;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(pillText, px + pillW * 0.5, py + pillH * 0.5);
+      ctx.restore();
+    };
+
     /**
      * Shared FFT spectrum renderer used by FFT, SPLIT, and ROLL + LIVE FFT modes.
      * Returns an optional cursor string when the user hovers inside the FFT plot.
@@ -630,7 +695,19 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         );
       }
 
-      if (hover && hover.yFrac * H >= top && hover.yFrac * H <= top + height) {
+      if (dragSel && dragSel.target === 'fft') {
+        const lo = Math.min(dragSel.x0Frac, dragSel.x1Frac);
+        const hi = Math.max(dragSel.x0Frac, dragSel.x1Frac);
+        const selF0 = f0Hz + lo * (f1Hz - f0Hz);
+        const selF1 = f0Hz + hi * (f1Hz - f0Hz);
+        const df = Math.max(0, selF1 - selF0);
+        const spanLbl = df >= 1000 ? `${(df / 1000).toFixed(2)} kHz` : `${df.toFixed(1)} Hz`;
+        drawDragSelection(top, height, dragSel.x0Frac, dragSel.x1Frac, spanLbl);
+        const fmtF = (hz: number) => (useKhz ? `${(hz / 1000).toFixed(2)} kHz` : `${hz.toFixed(1)} Hz`);
+        return `Zoom FFT X: ${fmtF(selF0)} → ${fmtF(selF1)} (Δ ${spanLbl}) · Release to zoom · Esc to cancel`;
+      }
+
+      if (!dragSel && hover && hover.yFrac * H >= top && hover.yFrac * H <= top + height) {
         const hx = Math.max(padL, Math.min(W - padR, hover.xFrac * W));
         const frac = (hx - padL) / pw;
         const k = Math.max(b0, Math.min(b1, Math.round(b0 + frac * (b1 - b0))));
@@ -1237,11 +1314,22 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
 
       const winLbl = rollWaveWindowMs >= 1000 ? `${rollWaveWindowMs / 1000}s` : `${rollWaveWindowMs}ms`;
       let waveCursor =
-        `Rolling waveform (${winLbl}${skippedLiveFilt ? ', raw >65k live' : ''}) · ` +
+        `Rolling waveform (${winLbl}${skippedLiveFilt ? (liveRunning ? ', raw >65k live' : ', raw >250k') : ''}) · ` +
         `${formatAxisTick(vAxis.step, vAxis.step, `${vUnit}/div`)} · ` +
         `${visCount.toLocaleString()} / ${ringLen.toLocaleString()} pts @ ${(wFs / 1000).toFixed(1)} kSPS`;
 
-      if (hover && hover.yFrac * H >= plotTop && hover.yFrac * H <= plotTop + plotH) {
+      if (dragSel && dragSel.target === 'wave') {
+        const lo = Math.min(dragSel.x0Frac, dragSel.x1Frac);
+        const hi = Math.max(dragSel.x0Frac, dragSel.x1Frac);
+        const visDurSec = (tRightAgoMs - tLeftAgoMs) * 1e-3;
+        const dtSec = Math.max(0, (hi - lo) * visDurSec);
+        const spanLbl = formatSpanSec(dtSec);
+        drawDragSelection(plotTop, plotH, dragSel.x0Frac, dragSel.x1Frac, spanLbl);
+        const selLMs = tLeftAgoMs + lo * (tRightAgoMs - tLeftAgoMs);
+        const selRMs = tLeftAgoMs + hi * (tRightAgoMs - tLeftAgoMs);
+        const fmtAgo = (ms: number) => (Math.abs(ms) >= 1000 ? `${(ms / 1000).toFixed(3)} s` : `${ms.toFixed(2)} ms`);
+        waveCursor = `Zoom X: ${fmtAgo(selLMs)} → ${fmtAgo(selRMs)} (Δ ${spanLbl}) · Release to zoom · Esc to cancel`;
+      } else if (!dragSel && hover && hover.yFrac * H >= plotTop && hover.yFrac * H <= plotTop + plotH) {
         const hx = Math.max(padL, Math.min(W - padR, hover.xFrac * W));
         const frac = (hx - padL) / pw;
         const kRel = Math.max(0, Math.min(visCount - 1, Math.round(frac * (visCount - 1))));
@@ -1305,7 +1393,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     const fftTop = viewMode === 'split' ? timeTop + timeH + 28 : 14;
     const fftH = viewMode === 'split' ? H - fftTop - 24 : H - 38;
 
-    let nextCursor = `Window: ${((zoom.end - zoom.start) * 100).toFixed(0)}% · Scroll to zoom, drag to pan, double-click to fit`;
+    let nextCursor = `Window: ${((zoom.end - zoom.start) * 100).toFixed(0)}% · Drag to zoom X · Shift+drag to pan · Double-click to fit`;
 
     // ── TIME DOMAIN PLOT ──────────────────────────────────────────────
     if (showTime) {
@@ -1425,7 +1513,17 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         `${timePAxis ? ` · ${formatAxisTick(timePAxis.step, timePAxis.step, 'W/div')}` : ''} · ` +
         `${formatAxisTick(xTicks.step, xTicks.step, `${tUnit}/div`)}`;
 
-      if (hover && hover.yFrac * H >= timeTop && hover.yFrac * H <= timeTop + timeH) {
+      if (dragSel && dragSel.target === 'wave') {
+        const lo = Math.min(dragSel.x0Frac, dragSel.x1Frac);
+        const hi = Math.max(dragSel.x0Frac, dragSel.x1Frac);
+        const dtSec = Math.max(0, (hi - lo) * durS);
+        const spanLbl = formatSpanSec(dtSec);
+        drawDragSelection(timeTop, timeH, dragSel.x0Frac, dragSel.x1Frac, spanLbl);
+        const selT0 = t0S + lo * durS;
+        const selT1 = t0S + hi * durS;
+        const fmtT = (s: number) => (useMs ? `${(s * 1000).toFixed(3)} ms` : `${(s * 1e6).toFixed(1)} µs`);
+        nextCursor = `Zoom X: ${fmtT(selT0)} → ${fmtT(selT1)} (Δ ${spanLbl}) · Release to zoom · Esc to cancel`;
+      } else if (!dragSel && hover && hover.yFrac * H >= timeTop && hover.yFrac * H <= timeTop + timeH) {
         const hx = Math.max(padL, Math.min(W - padR, hover.xFrac * W));
         const frac = (hx - padL) / pw;
         const k = Math.max(idx0, Math.min(idx1, Math.round(idx0 + frac * (idx1 - idx0))));
@@ -1500,6 +1598,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     zoom,
     fftZoom,
     hover,
+    dragSel,
     sizeTick,
     themeKey,
   ]);
@@ -1529,17 +1628,105 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     if (viewMode === 'fft') return true;
     const hasSplitFft = viewMode === 'split' || (viewMode === 'roll' && rollShowFft);
     if (!hasSplitFft) return false;
-    if (viewMode === 'roll' && rollSubMode === 'trend') return true;
     const yFrac = (clientY - rect.top) / Math.max(1, rect.height);
     return yFrac > 0.57;
   };
 
+  const canZoomTarget = (target: 'wave' | 'fft'): boolean => {
+    if (target === 'fft') {
+      return viewMode === 'fft' || viewMode === 'split' || (viewMode === 'roll' && rollShowFft);
+    }
+    return viewMode === 'time' || viewMode === 'split' || (viewMode === 'roll' && rollSubMode === 'wave');
+  };
+
+  const clientXToPlotFrac = (clientX: number, rect: DOMRect): number => {
+    const plotW = Math.max(1, rect.width - 66 - curPadR);
+    return Math.max(0, Math.min(1, (clientX - rect.left - 66) / plotW));
+  };
+
+  const commitOrClearDrag = () => {
+    const d = dragRef.current;
+    dragRef.current = null;
+    setDragSel(null);
+    setIsPanning(false);
+    if (!d || d.mode !== 'select' || d.movedPx < 6) return;
+    const lo = Math.min(d.startFrac, d.curFrac);
+    const hi = Math.max(d.startFrac, d.curFrac);
+    if (hi - lo <= 1e-6) return;
+    const minSpan = d.target === 'fft' ? fftMinSpan : waveMinSpan;
+    const { start, end } = d.startZoom;
+    const span = end - start;
+    let s = start + lo * span;
+    let en = start + hi * span;
+    if (en - s < minSpan) {
+      const mid = (s + en) * 0.5;
+      s = mid - minSpan * 0.5;
+      en = mid + minSpan * 0.5;
+      if (s < 0) { en -= s; s = 0; }
+      if (en > 1) { s -= en - 1; en = 1; }
+    }
+    const next = { start: Math.max(0, s), end: Math.min(1, en) };
+    if (d.target === 'fft') setFftZoom(next);
+    else setZoom(next);
+  };
+
+  const updateDragFromClientX = (clientX: number, rect: DOMRect) => {
+    const d = dragRef.current;
+    if (!d) return;
+    d.movedPx = Math.max(d.movedPx, Math.abs(clientX - d.startX));
+    if (d.mode === 'pan') {
+      const dx = (clientX - d.startX) / Math.max(1, rect.width - 66 - curPadR);
+      const { start, end } = d.startZoom;
+      const span = end - start;
+      let s = start - dx * span;
+      let en = end - dx * span;
+      if (s < 0) { en -= s; s = 0; }
+      if (en > 1) { s -= en - 1; en = 1; }
+      const next = { start: Math.max(0, s), end: Math.min(1, en) };
+      if (d.target === 'fft') setFftZoom(next);
+      else setZoom(next);
+    } else {
+      const curFrac = clientXToPlotFrac(clientX, rect);
+      d.curFrac = curFrac;
+      if (d.movedPx >= 4) {
+        setDragSel({ target: d.target, x0Frac: d.startFrac, x1Frac: curFrac });
+      }
+    }
+  };
+
+  useEffect(() => {
+    const onWinMouseMove = (e: MouseEvent) => {
+      if (!dragRef.current || !canvasRef.current) return;
+      updateDragFromClientX(e.clientX, canvasRef.current.getBoundingClientRect());
+    };
+    const onWinMouseUp = () => {
+      if (dragRef.current) commitOrClearDrag();
+    };
+    const onWinKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && dragRef.current) {
+        dragRef.current = null;
+        setDragSel(null);
+        setIsPanning(false);
+      }
+    };
+    window.addEventListener('mousemove', onWinMouseMove);
+    window.addEventListener('mouseup', onWinMouseUp);
+    window.addEventListener('keydown', onWinKeyDown);
+    return () => {
+      window.removeEventListener('mousemove', onWinMouseMove);
+      window.removeEventListener('mouseup', onWinMouseUp);
+      window.removeEventListener('keydown', onWinKeyDown);
+    };
+  });
+
   const handleWheel: React.WheelEventHandler<HTMLCanvasElement> = (e) => {
     e.preventDefault();
     const rect = e.currentTarget.getBoundingClientRect();
-    const frac = Math.max(0, Math.min(1, (e.clientX - rect.left - 66) / Math.max(1, rect.width - 66 - curPadR)));
+    const frac = clientXToPlotFrac(e.clientX, rect);
     const factor = e.deltaY < 0 ? 0.68 : 1.45;
     const targetFft = isFftTarget(e.clientY, rect);
+    const target: 'wave' | 'fft' = targetFft ? 'fft' : 'wave';
+    if (!canZoomTarget(target)) return;
     const minSpan = targetFft ? fftMinSpan : waveMinSpan;
     const setter = targetFft ? setFftZoom : setZoom;
     setter((z) => {
@@ -1555,37 +1742,42 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   };
 
   const handleMouseDown: React.MouseEventHandler<HTMLCanvasElement> = (e) => {
+    if (e.button !== 0 && e.button !== 1) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const targetFft = isFftTarget(e.clientY, rect);
+    const target: 'wave' | 'fft' = targetFft ? 'fft' : 'wave';
+    if (!canZoomTarget(target)) return;
+    e.preventDefault();
+    const mode: 'select' | 'pan' = e.button === 1 || e.shiftKey ? 'pan' : 'select';
+    const frac = clientXToPlotFrac(e.clientX, rect);
     dragRef.current = {
-      target: targetFft ? 'fft' : 'wave',
+      mode,
+      target,
       startX: e.clientX,
+      startFrac: frac,
+      curFrac: frac,
+      movedPx: 0,
       startZoom: targetFft ? fftZoom : zoom,
     };
+    if (mode === 'pan') {
+      setIsPanning(true);
+      setDragSel(null);
+    } else {
+      setDragSel(null);
+    }
   };
 
   const handleMouseMove: React.MouseEventHandler<HTMLCanvasElement> = (e) => {
+    if (dragRef.current) return;
     const rect = e.currentTarget.getBoundingClientRect();
     setHover({
       xFrac: (e.clientX - rect.left) / rect.width,
       yFrac: (e.clientY - rect.top) / rect.height,
     });
-    if (dragRef.current) {
-      const dx = (e.clientX - dragRef.current.startX) / Math.max(1, rect.width - 66 - curPadR);
-      const { start, end } = dragRef.current.startZoom;
-      const span = end - start;
-      let s = start - dx * span;
-      let en = end - dx * span;
-      if (s < 0) { en -= s; s = 0; }
-      if (en > 1) { s -= en - 1; en = 1; }
-      const next = { start: Math.max(0, s), end: Math.min(1, en) };
-      if (dragRef.current.target === 'fft') setFftZoom(next);
-      else setZoom(next);
-    }
   };
 
   const handleMouseUp = () => {
-    dragRef.current = null;
+    commitOrClearDrag();
   };
 
   const zoomStep = (factor: number) => {
@@ -1881,12 +2073,12 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
           <canvas
             ref={canvasRef}
             className="graph-canvas"
+            style={{ cursor: isPanning ? 'grabbing' : dragSel ? 'col-resize' : 'crosshair' }}
             onWheel={handleWheel}
             onMouseDown={handleMouseDown}
             onMouseMove={handleMouseMove}
             onMouseUp={handleMouseUp}
             onMouseLeave={() => {
-              dragRef.current = null;
               setHover(null);
             }}
             onDoubleClick={resetAllZoom}
