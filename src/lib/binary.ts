@@ -9,6 +9,16 @@ import {
 
 export const SIGCAP_BIN_MAGIC = 0x50434753; // "SGCP" LE
 export const SIGCAP_BIN_HEADER_BYTES = 68;
+export const SIGCAP_CHUNK_MAGIC = 0x4b484353; // "SCHK" LE
+export const SIGCAP_STREAM_CHUNK_HDR_BYTES = 16;
+
+export interface StreamChunkHeader {
+  magic: number;
+  seq: number;
+  sampleCount: number;
+  dropped: number;
+  achievedHz: number;
+}
 
 // Precomputed IEEE 802.3 CRC-32 lookup table
 const CRC_TABLE = new Uint32Array(256);
@@ -76,26 +86,14 @@ export function parseBinaryHeader(buf: ArrayBuffer | Uint8Array): BinaryCaptureH
   };
 }
 
-export function buildDatasetFromBinary(
-  raw: ArrayBuffer | Uint8Array,
-  meta: { id: number; source: TransportKind; transferMs: number },
+function decodeSamplePairs(
+  payload: Uint8Array,
+  header: BinaryCaptureHeader,
+  sampleCount: number,
+  rateHz: number,
+  meta: { id: number; source: TransportKind; transferMs: number; crcVerified: boolean },
 ): CaptureDataset {
-  const u8 = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
-  const header = parseBinaryHeader(u8);
-  const expectedPayloadBytes = header.sampleCount * 4;
-  const payload = u8.subarray(SIGCAP_BIN_HEADER_BYTES);
-  if (payload.byteLength !== expectedPayloadBytes) {
-    throw new Error(`Payload size mismatch: got ${payload.byteLength}, expected ${expectedPayloadBytes}`);
-  }
-
-  const calcPayloadCrc = crc32(payload);
-  if (calcPayloadCrc !== header.payloadCrc32) {
-    throw new Error(
-      `Payload CRC-32 mismatch (calc 0x${calcPayloadCrc.toString(16)}, rx 0x${header.payloadCrc32.toString(16)})`,
-    );
-  }
-
-  const n = header.sampleCount;
+  const n = sampleCount;
   const iCodes = new Uint16Array(n);
   const vCodes = new Uint16Array(n);
   const iAmps = new Float64Array(n);
@@ -124,14 +122,14 @@ export function buildDatasetFromBinary(
     vVolts[k] = vSigV * vScale;
   }
 
-  const metrics = computeMetrics(vVolts, iAmps, vAdcMv, iAdcMv, header.achievedRateHz || header.requestedRateHz || 1000);
+  const metrics = computeMetrics(vVolts, iAmps, vAdcMv, iAdcMv, rateHz || 1000);
 
   return {
     id: meta.id,
     timestampMs: Date.now(),
     source: meta.source,
     transferMs: meta.transferMs,
-    crcVerified: true,
+    crcVerified: meta.crcVerified,
     header,
     iCodes,
     vCodes,
@@ -141,6 +139,109 @@ export function buildDatasetFromBinary(
     vAdcMv,
     metrics,
   };
+}
+
+export function buildDatasetFromBinary(
+  raw: ArrayBuffer | Uint8Array,
+  meta: { id: number; source: TransportKind; transferMs: number },
+): CaptureDataset {
+  const u8 = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+  const header = parseBinaryHeader(u8);
+  const expectedPayloadBytes = header.sampleCount * 4;
+  const payload = u8.subarray(SIGCAP_BIN_HEADER_BYTES);
+  if (payload.byteLength !== expectedPayloadBytes) {
+    throw new Error(`Payload size mismatch: got ${payload.byteLength}, expected ${expectedPayloadBytes}`);
+  }
+
+  const calcPayloadCrc = crc32(payload);
+  if (calcPayloadCrc !== header.payloadCrc32) {
+    throw new Error(
+      `Payload CRC-32 mismatch (calc 0x${calcPayloadCrc.toString(16)}, rx 0x${header.payloadCrc32.toString(16)})`,
+    );
+  }
+
+  return decodeSamplePairs(
+    payload,
+    header,
+    header.sampleCount,
+    header.achievedRateHz || header.requestedRateHz || 1000,
+    { ...meta, crcVerified: true },
+  );
+}
+
+export function parseStreamChunkHeader(bytes: Uint8Array): StreamChunkHeader {
+  if (bytes.byteLength < SIGCAP_STREAM_CHUNK_HDR_BYTES) {
+    throw new Error(`Stream chunk header too short (${bytes.byteLength} bytes)`);
+  }
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, SIGCAP_STREAM_CHUNK_HDR_BYTES);
+  const magic = dv.getUint32(0, true);
+  if (magic !== SIGCAP_CHUNK_MAGIC) {
+    throw new Error(`Invalid stream chunk magic 0x${magic.toString(16)}`);
+  }
+  return {
+    magic,
+    seq: dv.getUint32(4, true),
+    sampleCount: dv.getUint16(8, true),
+    dropped: dv.getUint16(10, true),
+    achievedHz: dv.getUint32(12, true),
+  };
+}
+
+/**
+ * Incremental frame reassembler for GET /api/stream/continuous (handles arbitrary TCP chunk splits).
+ */
+export class ContinuousStreamDecoder {
+  private buf = new Uint8Array(0);
+  private prologue: BinaryCaptureHeader | null = null;
+  private lastChunkMs = performance.now();
+
+  push(chunk: Uint8Array, source: TransportKind = 'network'): CaptureDataset[] {
+    if (chunk.byteLength === 0) return [];
+    const merged = new Uint8Array(this.buf.byteLength + chunk.byteLength);
+    merged.set(this.buf, 0);
+    merged.set(chunk, this.buf.byteLength);
+    this.buf = merged;
+
+    const out: CaptureDataset[] = [];
+
+    if (!this.prologue) {
+      if (this.buf.byteLength < SIGCAP_BIN_HEADER_BYTES) return out;
+      this.prologue = parseBinaryHeader(this.buf.subarray(0, SIGCAP_BIN_HEADER_BYTES));
+      this.buf = this.buf.subarray(SIGCAP_BIN_HEADER_BYTES);
+      this.lastChunkMs = performance.now();
+    }
+
+    while (this.buf.byteLength >= SIGCAP_STREAM_CHUNK_HDR_BYTES) {
+      const chdr = parseStreamChunkHeader(this.buf);
+      const frameBytes = SIGCAP_STREAM_CHUNK_HDR_BYTES + chdr.sampleCount * 4;
+      if (this.buf.byteLength < frameBytes) break;
+
+      const payload = this.buf.subarray(SIGCAP_STREAM_CHUNK_HDR_BYTES, frameBytes);
+      const now = performance.now();
+      const dtMs = Math.max(1, now - this.lastChunkMs);
+      this.lastChunkMs = now;
+
+      const rateHz = this.prologue.achievedRateHz || chdr.achievedHz || this.prologue.requestedRateHz || 5000;
+      const chunkHeader: BinaryCaptureHeader = {
+        ...this.prologue,
+        sampleCount: chdr.sampleCount,
+        achievedRateHz: rateHz,
+        droppedSamples: chdr.dropped,
+        payloadCrc32: 0,
+      };
+      out.push(
+        decodeSamplePairs(payload, chunkHeader, chdr.sampleCount, rateHz, {
+          id: chdr.seq,
+          source,
+          transferMs: dtMs,
+          crcVerified: true,
+        }),
+      );
+      this.buf = this.buf.subarray(frameBytes);
+    }
+
+    return out;
+  }
 }
 
 function b64ToBytes(b64: string): Uint8Array {

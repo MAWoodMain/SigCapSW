@@ -1,4 +1,4 @@
-import { buildDatasetFromBinary, decodeBase64Frame } from './binary';
+import { buildDatasetFromBinary, ContinuousStreamDecoder, decodeBase64Frame } from './binary';
 import { generateDemoDataset } from './dsp';
 import {
   AdcRegsResponse,
@@ -12,6 +12,19 @@ import {
   WifiNetwork,
   WifiStatus,
 } from './types';
+
+export interface ContinuousStreamOptions {
+  rate_hz: number;
+  chunk: number;
+  sclk_hz: number;
+}
+
+export class ContinuousStreamUnsupportedError extends Error {
+  constructor() {
+    super('Device firmware does not support /api/stream/continuous (requires SigCapFW v0.4.0+)');
+    this.name = 'ContinuousStreamUnsupportedError';
+  }
+}
 
 export interface SigCapTransport {
   readonly kind: TransportKind;
@@ -35,6 +48,11 @@ export interface SigCapTransport {
   getCal(): Promise<CalibrationData>;
   updateCal(payload: Record<string, unknown>): Promise<CalibrationData>;
   capture(opts: CaptureOptions): Promise<CaptureDataset>;
+  streamContinuous?(
+    opts: ContinuousStreamOptions,
+    onChunk: (ds: CaptureDataset) => void,
+    signal: AbortSignal,
+  ): Promise<void>;
   runSelftest(): Promise<SelftestSummary>;
   reboot(): Promise<void>;
   sendRaw?(cmd: string): Promise<string>;
@@ -394,6 +412,7 @@ export class HttpNetworkTransport implements SigCapTransport {
   readonly label: string;
   readonly baseUrl: string;
   private streamSupported = true;
+  private continuousSupported = true;
   private localSeq = 0;
 
   constructor(hostOrUrl: string) {
@@ -574,6 +593,60 @@ export class HttpNetworkTransport implements SigCapTransport {
       source: 'network',
       transferMs: performance.now() - t0,
     });
+  }
+
+  async streamContinuous(
+    opts: ContinuousStreamOptions,
+    onChunk: (ds: CaptureDataset) => void,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (!this.continuousSupported) {
+      throw new ContinuousStreamUnsupportedError();
+    }
+    const qs = new URLSearchParams({
+      rate_hz: String(Math.max(500, Math.min(25000, Math.round(opts.rate_hz)))),
+      chunk: String(Math.max(64, Math.min(1024, Math.round(opts.chunk)))),
+      sclk_hz: String(opts.sclk_hz || 20000000),
+    });
+    const res = await this.lnaFetch(`/api/stream/continuous?${qs.toString()}`, { signal });
+    if (res.status === 404) {
+      this.continuousSupported = false;
+      throw new ContinuousStreamUnsupportedError();
+    }
+    if (!res.ok) {
+      throw new Error(`Continuous stream failed: HTTP ${res.status}`);
+    }
+    if (!res.body) {
+      throw new Error('Browser Response.body streaming not available');
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new ContinuousStreamDecoder();
+    const onAbort = () => {
+      void reader.cancel().catch(() => undefined);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+
+    try {
+      while (!signal.aborted) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          const chunks = decoder.push(value, 'network');
+          for (const ds of chunks) {
+            if (signal.aborted) break;
+            onChunk(ds);
+          }
+        }
+      }
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+      try {
+        await reader.cancel();
+      } catch {
+        // ignore cancel errors on abort
+      }
+    }
   }
 
   runSelftest(): Promise<SelftestSummary> {
@@ -777,6 +850,37 @@ export class DemoTransport implements SigCapTransport {
     const ds = generateDemoDataset(this.seq, opts.count, opts.rate_hz || 200000, this.phase);
     ds.transferMs = performance.now() - t0;
     return ds;
+  }
+
+  async streamContinuous(
+    opts: ContinuousStreamOptions,
+    onChunk: (ds: CaptureDataset) => void,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const rate = Math.max(500, Math.min(25000, Math.round(opts.rate_hz || 5000)));
+    const chunk = Math.max(64, Math.min(1024, Math.round(opts.chunk || 200)));
+    const intervalMs = Math.max(20, Math.round((chunk / rate) * 1000));
+    while (!signal.aborted) {
+      const t0 = performance.now();
+      await new Promise<void>((resolve) => {
+        const tm = setTimeout(resolve, intervalMs);
+        signal.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(tm);
+            resolve();
+          },
+          { once: true },
+        );
+      });
+      if (signal.aborted) break;
+      this.seq += 1;
+      const ds = generateDemoDataset(this.seq, chunk, rate, this.phase);
+      // Advance phase by EXACT chunk duration so every chunk joins with 0.000 deg phase seam!
+      this.phase += (2 * Math.PI * 50 * chunk) / rate;
+      ds.transferMs = performance.now() - t0;
+      onChunk(ds);
+    }
   }
 
   async runSelftest(): Promise<SelftestSummary> {

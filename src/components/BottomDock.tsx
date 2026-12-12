@@ -168,8 +168,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     value={captureOpts.count}
                     onChange={(e) => onChangeCaptureOpts({ ...captureOpts, count: Number(e.target.value) })}
                   >
-                    {[256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144].map((n) => (
-                      <option key={n} value={n}>{n.toLocaleString()} pairs ({((n * 4) / 1024).toFixed(0)} KiB)</option>
+                    {[200, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144].map((n) => (
+                      <option key={n} value={n}>{n.toLocaleString()} pairs ({((n * 4) / 1024).toFixed(n < 256 ? 1 : 0)} KiB)</option>
                     ))}
                   </select>
                 </div>
@@ -181,10 +181,11 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     value={captureOpts.rate_hz}
                     onChange={(e) => onChangeCaptureOpts({ ...captureOpts, rate_hz: Number(e.target.value) })}
                   >
-                    <option value={1000}>1 kSPS</option>
-                    <option value={5000}>5 kSPS</option>
-                    <option value={10000}>10 kSPS (25.6 ms @ 256)</option>
-                    <option value={20000}>20 kSPS (25.6 ms @ 512)</option>
+                    <option value={1000}>1 kSPS (gapless roll)</option>
+                    <option value={2000}>2 kSPS (gapless roll)</option>
+                    <option value={5000}>5 kSPS (gapless roll default)</option>
+                    <option value={10000}>10 kSPS (gapless roll)</option>
+                    <option value={20000}>20 kSPS (gapless max)</option>
                     <option value={25000}>25 kSPS</option>
                     <option value={50000}>50 kSPS</option>
                     <option value={100000}>100 kSPS</option>

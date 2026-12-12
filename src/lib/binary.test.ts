@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ContinuousStreamDecoder,
   SIGCAP_BIN_HEADER_BYTES,
   SIGCAP_BIN_MAGIC,
+  SIGCAP_CHUNK_MAGIC,
+  SIGCAP_STREAM_CHUNK_HDR_BYTES,
   buildDatasetFromBinary,
   crc32,
   decodeBase64Frame,
@@ -95,6 +98,42 @@ describe('binary protocol & CRC-32', () => {
     const ds = decodeBase64Frame(text, { id: 3, source: 'usb', transferMs: 5 });
     expect(ds.iCodes[1]).toBe(40000);
     expect(ds.vCodes[1]).toBe(25000);
+  });
+
+  it('reassembles fragmented ContinuousStreamDecoder frames across arbitrary TCP splits', () => {
+    const prologue = makeSyntheticBinary([], 5000).subarray(0, SIGCAP_BIN_HEADER_BYTES);
+    const mkChunk = (seq: number, pairs: Array<[number, number]>) => {
+      const b = new Uint8Array(SIGCAP_STREAM_CHUNK_HDR_BYTES + pairs.length * 4);
+      const dv = new DataView(b.buffer);
+      dv.setUint32(0, SIGCAP_CHUNK_MAGIC, true);
+      dv.setUint32(4, seq, true);
+      dv.setUint16(8, pairs.length, true);
+      dv.setUint16(10, 0, true);
+      dv.setUint32(12, 5000, true);
+      pairs.forEach(([ic, vc], idx) => {
+        dv.setUint16(16 + idx * 4, ic, true);
+        dv.setUint16(16 + idx * 4 + 2, vc, true);
+      });
+      return b;
+    };
+    const c1 = mkChunk(1, [[32768, 40000], [32768, 42000]]);
+    const c2 = mkChunk(2, [[33000, 25000], [33100, 26000]]);
+    const stream = new Uint8Array(prologue.length + c1.length + c2.length);
+    stream.set(prologue, 0);
+    stream.set(c1, prologue.length);
+    stream.set(c2, prologue.length + c1.length);
+
+    const dec = new ContinuousStreamDecoder();
+    const got = [];
+    // Feed in odd 13-byte TCP fragments
+    for (let off = 0; off < stream.length; off += 13) {
+      got.push(...dec.push(stream.subarray(off, Math.min(stream.length, off + 13)), 'network'));
+    }
+    expect(got).toHaveLength(2);
+    expect(got[0].id).toBe(1);
+    expect(got[0].vCodes[1]).toBe(42000);
+    expect(got[1].id).toBe(2);
+    expect(got[1].iCodes[1]).toBe(33100);
   });
 });
 

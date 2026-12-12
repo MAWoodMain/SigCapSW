@@ -18,6 +18,7 @@ interface WaveformGraphProps {
   rollHistory: RollPoint[];
   rollWave: RollWaveBuffer | null;
   rollHz: number;
+  streamGapless: boolean;
   filterCfg: SoftFilterConfig;
   yScaleMode: YScaleMode;
   manualY: ManualYBounds;
@@ -66,6 +67,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   rollHistory,
   rollWave,
   rollHz,
+  streamGapless,
   filterCfg,
   yScaleMode,
   manualY,
@@ -1116,9 +1118,10 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
                   : 'WAVEFORM + FFT SPECTRUM'}
           </span>
           {viewMode === 'roll' ? (
-            <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 400, opacity: 0.75 }}>
-              {rollHz > 0 ? `${rollHz.toFixed(1)} pkt/s` : 'IDLE'}
-              {dataset ? ` · ${dataset.header.sampleCount} pts · ${dataset.transferMs.toFixed(0)} ms RTT` : ''}
+            <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 400, opacity: 0.8 }}>
+              {streamGapless ? 'GAPLESS' : 'BURST'}
+              {rollHz > 0 ? ` · ${rollHz.toFixed(1)} chk/s` : ' · IDLE'}
+              {dataset ? ` · ${(fsHz / 1000).toFixed(1)} kSPS` : ''}
             </span>
           ) : (
             dataset && (
