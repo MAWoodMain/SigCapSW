@@ -6,7 +6,13 @@ import { GraphViewMode, ModalId, TopMenuBar } from './components/TopMenuBar';
 import { WaveformGraph } from './components/WaveformGraph';
 import { DEFAULT_MANUAL_Y, ManualYBounds, YScaleMode } from './lib/axis';
 import { datasetToCsv, rollHistoryToCsv } from './lib/binary';
-import { applySoftFilter, describeSoftFilter } from './lib/dsp';
+import {
+  applySoftFilter,
+  describeSoftFilter,
+  detectNominalGridHz,
+  estimateMainsFrequency,
+  MainsFreqTracker,
+} from './lib/dsp';
 import {
   ContinuousStreamUnsupportedError,
   DemoTransport,
@@ -22,6 +28,7 @@ import {
   DEFAULT_SOFT_FILTER,
   DeviceStatus,
   LogEntry,
+  MainsFreqSnapshot,
   RollPoint,
   RollWaveBuffer,
   SoftFilterConfig,
@@ -125,6 +132,8 @@ export const App: React.FC = () => {
   const [streamFallback, setStreamFallback] = useState<boolean>(false);
   const [streamTotalDrops, setStreamTotalDrops] = useState<number>(0);
   const [streamGapEvents, setStreamGapEvents] = useState<number>(0);
+  const [mainsFreq, setMainsFreq] = useState<MainsFreqSnapshot | null>(null);
+  const mainsFreqTrackerRef = useRef<MainsFreqTracker>(new MainsFreqTracker(1.0));
   const streamDropsRef = useRef<number>(0);
   const recentPktTimesRef = useRef<number[]>([]);
   const lastCapLogMsRef = useRef<number>(0);
@@ -260,6 +269,8 @@ export const App: React.FC = () => {
     setStreamFallback(false);
     setStreamTotalDrops(0);
     setStreamGapEvents(0);
+    setMainsFreq(null);
+    mainsFreqTrackerRef.current.reset(true);
     streamDropsRef.current = 0;
     recentPktTimesRef.current = [];
   }, [addLog]);
@@ -280,6 +291,43 @@ export const App: React.FC = () => {
       const ds = applySoftFilter(rawDs, filterCfgRef.current);
 
       const dropped = rawDs.header.droppedSamples || 0;
+      const fs = rawDs.header.achievedRateHz || rawDs.header.requestedRateHz || 0;
+      let freqSnap: MainsFreqSnapshot;
+      if (isContinuous) {
+        freqSnap = mainsFreqTrackerRef.current.pushChunk(
+          rawDs.vVolts,
+          fs,
+          rawDs.metrics.vAcRms,
+          dropped,
+        );
+        if (freqSnap.freqHz === null && ds.metrics.estFreqHz !== null) {
+          const f = ds.metrics.estFreqHz;
+          const nom = detectNominalGridHz(f);
+          freqSnap = {
+            ...freqSnap,
+            freqHz: f,
+            nominalHz: nom,
+            deviationMhz: nom !== null ? (f - nom) * 1000 : null,
+            periodMs: 1000 / f,
+            windowCycles: 1,
+          };
+        }
+      } else {
+        const est = estimateMainsFrequency(rawDs.vVolts, fs, rawDs.metrics.vDc, rawDs.metrics.vAcRms);
+        const f = est.freqHz;
+        const nom = detectNominalGridHz(f);
+        freqSnap = {
+          freqHz: f,
+          nominalHz: nom,
+          deviationMhz: f !== null && nom !== null ? (f - nom) * 1000 : null,
+          periodMs: f !== null && f > 0 ? 1000 / f : null,
+          windowCycles: est.cycles,
+          minHz: null,
+          maxHz: null,
+        };
+      }
+      setMainsFreq(freqSnap);
+
       const now = ds.timestampMs || Date.now();
       const pt: RollPoint = {
         tMs: now,
@@ -292,7 +340,7 @@ export const App: React.FC = () => {
         iAdcMeanMv: ds.metrics.iAdcMeanMv,
         vAdcNoiseUv: ds.metrics.vAdcNoiseUv,
         iAdcNoiseUv: ds.metrics.iAdcNoiseUv,
-        estFreqHz: ds.metrics.estFreqHz,
+        estFreqHz: freqSnap.freqHz ?? ds.metrics.estFreqHz,
         transferMs: ds.transferMs,
         droppedSamples: dropped,
       };
@@ -447,6 +495,7 @@ export const App: React.FC = () => {
       const chunk = Math.max(64, Math.min(4096, Math.round(rateHz * 0.04)));
 
       streamDropsRef.current = 0;
+      mainsFreqTrackerRef.current.reset(true);
       setStreamTotalDrops(0);
       setStreamGapEvents(0);
       setStreamGapless(true);
@@ -588,6 +637,7 @@ export const App: React.FC = () => {
     setRollHz(0);
     setStreamTotalDrops(0);
     setStreamGapEvents(0);
+    mainsFreqTrackerRef.current.reset(true);
     streamDropsRef.current = 0;
     recentPktTimesRef.current = [];
   }, []);
@@ -714,6 +764,7 @@ export const App: React.FC = () => {
         status={status}
         adcRegs={adcRegs}
         dataset={displayDataset}
+        mainsFreq={mainsFreq}
         liveRunning={liveRunning}
         streamGapless={streamGapless}
         streamTotalDrops={streamTotalDrops}

@@ -3,8 +3,370 @@ import {
   AMC3330_CHOPPER_HZ,
   CaptureDataset,
   CaptureMetrics,
+  MainsFreqSnapshot,
   SoftFilterConfig,
 } from './types';
+
+export function detectNominalGridHz(freqHz: number | null): 50 | 60 | null {
+  if (freqHz === null || !Number.isFinite(freqHz)) return null;
+  if (freqHz >= 45 && freqHz <= 55) return 50;
+  if (freqHz > 55 && freqHz <= 65) return 60;
+  return null;
+}
+
+/**
+ * Ordinary least-squares period estimate from a list of monotonic zero-crossing sample indices.
+ * Uses all crossings to suppress per-crossing jitter far better than (last - first) / (M - 1).
+ */
+function olsPeriodSamples(crossings: number[]): number | null {
+  const m = crossings.length;
+  if (m < 2) return null;
+  if (m === 2) {
+    const dt = crossings[1] - crossings[0];
+    return dt > 0 ? dt : null;
+  }
+  const meanIdx = (m - 1) * 0.5;
+  let meanT = 0;
+  for (let i = 0; i < m; i++) meanT += crossings[i];
+  meanT /= m;
+
+  let num = 0;
+  let den = 0;
+  for (let i = 0; i < m; i++) {
+    const di = i - meanIdx;
+    num += di * (crossings[i] - meanT);
+    den += di * di;
+  }
+  if (!(den > 0) || !(num > 0)) return null;
+  return num / den;
+}
+
+function findCrossings(
+  sig: Float64Array,
+  hyst: number,
+  rising: boolean,
+): number[] {
+  const out: number[] = [];
+  let armed = false;
+  if (rising) {
+    for (let k = 1; k < sig.length; k++) {
+      const prev = sig[k - 1];
+      const cur = sig[k];
+      if (prev < -hyst) armed = true;
+      if (armed && prev <= 0 && cur > 0) {
+        out.push(k - 1 + -prev / (cur - prev));
+        armed = false;
+      }
+    }
+  } else {
+    for (let k = 1; k < sig.length; k++) {
+      const prev = sig[k - 1];
+      const cur = sig[k];
+      if (prev > hyst) armed = true;
+      if (armed && prev >= 0 && cur < 0) {
+        out.push(k - 1 + prev / (prev - cur));
+        armed = false;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Precision single-block AC frequency estimator:
+ * - Pre-filters mains-band signals (15..120 Hz) with a zero-phase 250 Hz Butterworth LPF
+ *   to eliminate >80 dB of AMC3330 30.6 kHz chopper ripple before sub-sample interpolation.
+ * - Combines rising and falling zero-crossing OLS slopes to cancel residual DC bias.
+ */
+export function estimateMainsFrequency(
+  vVolts: Float64Array,
+  sampleRateHz: number,
+  vDc?: number,
+  vAcRms?: number,
+): { freqHz: number | null; cycles: number } {
+  const n = vVolts.length;
+  if (n < 8 || !(sampleRateHz > 0)) return { freqHz: null, cycles: 0 };
+
+  let dc = vDc;
+  if (dc === undefined) {
+    let s = 0;
+    for (let k = 0; k < n; k++) s += vVolts[k];
+    dc = s / n;
+  }
+  let acRms = vAcRms;
+  if (acRms === undefined) {
+    let v2 = 0;
+    for (let k = 0; k < n; k++) {
+      const d = vVolts[k] - dc;
+      v2 += d * d;
+    }
+    acRms = Math.sqrt(v2 / n);
+  }
+  if (acRms <= 5.0) return { freqHz: null, cycles: 0 };
+
+  const centered = new Float64Array(n);
+  for (let k = 0; k < n; k++) centered[k] = vVolts[k] - dc;
+
+  // Quick coarse check on raw centered signal (with strong 25% hysteresis to ignore chopper)
+  const roughRise = findCrossings(centered, acRms * 0.25, true);
+  const roughFall = findCrossings(centered, acRms * 0.25, false);
+  const roughT = olsPeriodSamples(roughRise) ?? olsPeriodSamples(roughFall);
+  const roughF = roughT ? sampleRateHz / roughT : null;
+
+  // For mains-band signals (or when coarse found <=1 crossing due to short window),
+  // apply a zero-phase LPF (1 kHz at high fs -> >115 dB chopper rejection & <1 ms settling)
+  let sig = centered;
+  if ((roughF === null || (roughF >= 15 && roughF <= 120)) && sampleRateHz >= 1000) {
+    const fc = sampleRateHz >= 4000 ? 1000 : Math.min(250, sampleRateHz * 0.35);
+    const lpf = designButterworthLpfBiquad(fc, sampleRateHz);
+    if (lpf) {
+      sig = filtfiltBiquad(centered, lpf);
+    }
+  } else if (roughF !== null && roughF > 120 && sampleRateHz > roughF * 6) {
+    const fc = Math.min(sampleRateHz * 0.35, roughF * 3);
+    const lpf = designButterworthLpfBiquad(fc, sampleRateHz);
+    if (lpf) {
+      sig = filtfiltBiquad(centered, lpf);
+    }
+  }
+
+  const hyst = acRms * 0.2;
+  const rise = findCrossings(sig, hyst, true);
+  const fall = findCrossings(sig, hyst, false);
+  const tRise = olsPeriodSamples(rise);
+  const tFall = olsPeriodSamples(fall);
+
+  let periodSamples: number | null = null;
+  let cycles = 0;
+  if (tRise !== null && tFall !== null) {
+    periodSamples = 0.5 * (tRise + tFall);
+    cycles = Math.max(rise.length - 1, fall.length - 1);
+  } else if (tRise !== null) {
+    periodSamples = tRise;
+    cycles = rise.length - 1;
+  } else if (tFall !== null) {
+    periodSamples = tFall;
+    cycles = fall.length - 1;
+  } else if (rise.length === 1 && fall.length === 1) {
+    // Half-cycle fallback for very short windows (~12-19 ms)
+    const halfT = Math.abs(fall[0] - rise[0]);
+    if (halfT > 2) {
+      periodSamples = halfT * 2;
+      cycles = 0.5;
+    }
+  }
+
+  if (periodSamples === null || !(periodSamples > 0)) {
+    return { freqHz: null, cycles: 0 };
+  }
+  const freqHz = sampleRateHz / periodSamples;
+  if (!Number.isFinite(freqHz) || freqHz < 5 || freqHz > sampleRateHz * 0.45) {
+    return { freqHz: null, cycles: 0 };
+  }
+  return { freqHz, cycles };
+}
+
+/**
+ * Continuous gapless sliding-window mains frequency tracker (1.0 s window = ~50-60 cycles).
+ * Runs a causal 2-stage 200 Hz Butterworth LPF + smooth DC blocker across chunk boundaries
+ * for ~1 mHz precision, and automatically resets on any stream gap (droppedSamples > 0).
+ */
+export class MainsFreqTracker {
+  private fsHz = 0;
+  private sampleIndex = 0;
+  private dcEst = 0;
+  private dcAlpha = 0;
+  private dcInit = false;
+  private c1: BiquadCoeffs | null = null;
+  private z1a = 0;
+  private z2a = 0;
+  private z1b = 0;
+  private z2b = 0;
+  private prevFilt = 0;
+  private hasPrev = false;
+  private armedRise = false;
+  private armedFall = false;
+  private riseCrossings: number[] = [];
+  private fallCrossings: number[] = [];
+  private minHz: number | null = null;
+  private maxHz: number | null = null;
+  private readonly windowSec: number;
+
+  constructor(windowSec = 1.0) {
+    this.windowSec = windowSec;
+  }
+
+  reset(clearSessionMinMax = false): void {
+    this.sampleIndex = 0;
+    this.dcInit = false;
+    this.z1a = 0;
+    this.z2a = 0;
+    this.z1b = 0;
+    this.z2b = 0;
+    this.prevFilt = 0;
+    this.hasPrev = false;
+    this.armedRise = false;
+    this.armedFall = false;
+    this.riseCrossings = [];
+    this.fallCrossings = [];
+    if (clearSessionMinMax) {
+      this.minHz = null;
+      this.maxHz = null;
+    }
+  }
+
+  pushChunk(
+    vVolts: Float64Array,
+    sampleRateHz: number,
+    vAcRms: number,
+    droppedSamples: number,
+  ): MainsFreqSnapshot {
+    if (droppedSamples > 0) {
+      // Gap breaks phase continuity: reset sliding window without losing session min/max
+      this.reset(false);
+    }
+    if (!(sampleRateHz >= 400) || vVolts.length === 0 || vAcRms <= 5.0) {
+      if (vAcRms <= 5.0) this.reset(false);
+      return {
+        freqHz: null,
+        nominalHz: null,
+        deviationMhz: null,
+        periodMs: null,
+        windowCycles: 0,
+        minHz: this.minHz,
+        maxHz: this.maxHz,
+      };
+    }
+
+    if (Math.abs(this.fsHz - sampleRateHz) / Math.max(1, sampleRateHz) > 0.005) {
+      this.fsHz = sampleRateHz;
+      this.c1 = designButterworthLpfBiquad(Math.min(200, sampleRateHz * 0.35), sampleRateHz);
+      // 0.5 s DC tracking time constant
+      this.dcAlpha = 1 - Math.exp(-1 / (sampleRateHz * 0.5));
+      this.reset(true);
+    }
+
+    if (!this.dcInit) {
+      let s = 0;
+      for (let i = 0; i < vVolts.length; i++) s += vVolts[i];
+      this.dcEst = s / vVolts.length;
+      this.dcInit = true;
+    }
+
+    const hyst = vAcRms * 0.2;
+    const c = this.c1;
+    const alpha = this.dcAlpha;
+    const minPeriod = sampleRateHz / 120; // <= 120 Hz mains band
+    const maxPeriod = sampleRateHz / 15;  // >= 15 Hz mains band
+
+    for (let i = 0; i < vVolts.length; i++) {
+      const raw = vVolts[i];
+      this.dcEst += alpha * (raw - this.dcEst);
+      let y = raw - this.dcEst;
+
+      if (c) {
+        // Cascaded 4th-order causal Butterworth LPF (~200 Hz, >80 dB chopper rejection)
+        const y1 = c.b0 * y + this.z1a;
+        this.z1a = c.b1 * y - c.a1 * y1 + this.z2a;
+        this.z2a = c.b2 * y - c.a2 * y1;
+
+        const y2 = c.b0 * y1 + this.z1b;
+        this.z1b = c.b1 * y1 - c.a1 * y2 + this.z2b;
+        this.z2b = c.b2 * y1 - c.a2 * y2;
+        y = y2;
+      }
+
+      if (this.hasPrev) {
+        const prev = this.prevFilt;
+        if (prev < -hyst) this.armedRise = true;
+        if (this.armedRise && prev <= 0 && y > 0) {
+          const cross = this.sampleIndex - 1 + -prev / (y - prev);
+          const last = this.riseCrossings[this.riseCrossings.length - 1];
+          if (last === undefined || (cross - last >= minPeriod && cross - last <= maxPeriod)) {
+            this.riseCrossings.push(cross);
+          } else if (cross - last > maxPeriod) {
+            this.riseCrossings = [cross];
+          }
+          this.armedRise = false;
+        }
+
+        if (prev > hyst) this.armedFall = true;
+        if (this.armedFall && prev >= 0 && y < 0) {
+          const cross = this.sampleIndex - 1 + prev / (prev - y);
+          const last = this.fallCrossings[this.fallCrossings.length - 1];
+          if (last === undefined || (cross - last >= minPeriod && cross - last <= maxPeriod)) {
+            this.fallCrossings.push(cross);
+          } else if (cross - last > maxPeriod) {
+            this.fallCrossings = [cross];
+          }
+          this.armedFall = false;
+        }
+      }
+
+      this.prevFilt = y;
+      this.hasPrev = true;
+      this.sampleIndex += 1;
+    }
+
+    // Trim crossings older than sliding window (always retain at least 2 when available)
+    const minKeepIdx = this.sampleIndex - this.windowSec * sampleRateHz;
+    while (this.riseCrossings.length > 2 && this.riseCrossings[0] < minKeepIdx) {
+      this.riseCrossings.shift();
+    }
+    while (this.fallCrossings.length > 2 && this.fallCrossings[0] < minKeepIdx) {
+      this.fallCrossings.shift();
+    }
+
+    const tRise = olsPeriodSamples(this.riseCrossings);
+    const tFall = olsPeriodSamples(this.fallCrossings);
+    let periodSamples: number | null = null;
+    let windowCycles = 0;
+
+    if (tRise !== null && tFall !== null) {
+      periodSamples = 0.5 * (tRise + tFall);
+      windowCycles = Math.max(this.riseCrossings.length - 1, this.fallCrossings.length - 1);
+    } else if (tRise !== null) {
+      periodSamples = tRise;
+      windowCycles = this.riseCrossings.length - 1;
+    } else if (tFall !== null) {
+      periodSamples = tFall;
+      windowCycles = this.fallCrossings.length - 1;
+    }
+
+    if (periodSamples === null || !(periodSamples > 0)) {
+      return {
+        freqHz: null,
+        nominalHz: null,
+        deviationMhz: null,
+        periodMs: null,
+        windowCycles: 0,
+        minHz: this.minHz,
+        maxHz: this.maxHz,
+      };
+    }
+
+    const freqHz = sampleRateHz / periodSamples;
+    const nominalHz = detectNominalGridHz(freqHz);
+    const deviationMhz = nominalHz !== null ? (freqHz - nominalHz) * 1000 : null;
+    const periodMs = 1000 / freqHz;
+
+    // Only update session min/max once we have >=5 cycles settled
+    if (windowCycles >= 5) {
+      if (this.minHz === null || freqHz < this.minHz) this.minHz = freqHz;
+      if (this.maxHz === null || freqHz > this.maxHz) this.maxHz = freqHz;
+    }
+
+    return {
+      freqHz,
+      nominalHz,
+      deviationMhz,
+      periodMs,
+      windowCycles,
+      minHz: this.minHz,
+      maxHz: this.maxHz,
+    };
+  }
+}
 
 export function computeMetrics(
   vVolts: Float64Array,
@@ -67,30 +429,8 @@ export function computeMetrics(
   const apparentPowerVa = vRms * iRms;
   const powerFactor = apparentPowerVa > 1e-6 ? Math.max(-1, Math.min(1, realPowerW / apparentPowerVa)) : 0;
 
-  // Estimate fundamental frequency from rising zero-crossings of voltage if strong AC present (> 5 Vrms)
-  let estFreqHz: number | null = null;
-  if (vAcRms > 5.0 && sampleRateHz > 0) {
-    const crossings: number[] = [];
-    const hyst = vAcRms * 0.15;
-    let armed = false;
-    for (let k = 1; k < n; k++) {
-      const prev = vVolts[k - 1] - vDc;
-      const cur = vVolts[k] - vDc;
-      if (prev < -hyst) armed = true;
-      if (armed && prev <= 0 && cur > 0) {
-        const frac = -prev / (cur - prev);
-        crossings.push(k - 1 + frac);
-        armed = false;
-      }
-    }
-    if (crossings.length >= 2) {
-      const span = crossings[crossings.length - 1] - crossings[0];
-      const cycles = crossings.length - 1;
-      if (span > 0) {
-        estFreqHz = (cycles * sampleRateHz) / span;
-      }
-    }
-  }
+  // Precision mains / AC fundamental frequency estimation (zero-phase LPF + rising/falling OLS)
+  const { freqHz: estFreqHz } = estimateMainsFrequency(vVolts, sampleRateHz, vDc, vAcRms);
 
   return {
     vRms,
@@ -384,7 +724,7 @@ export function filtfiltBiquad(src: Float64Array, c: BiquadCoeffs): Float64Array
   const n = src.length;
   if (n < 6) return src.slice();
 
-  const pad = Math.min(n - 1, 64);
+  const pad = Math.min(n - 1, 256);
   const len = n + 2 * pad;
   const bufA = new Float64Array(len);
   const bufB = new Float64Array(len);

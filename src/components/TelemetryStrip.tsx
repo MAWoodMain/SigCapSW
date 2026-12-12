@@ -3,6 +3,7 @@ import {
   AdcRegsResponse,
   CaptureDataset,
   DeviceStatus,
+  MainsFreqSnapshot,
   TransportKind,
 } from '../lib/types';
 
@@ -11,6 +12,7 @@ interface TelemetryStripProps {
   status: DeviceStatus | null;
   adcRegs: AdcRegsResponse | null;
   dataset: CaptureDataset | null;
+  mainsFreq: MainsFreqSnapshot | null;
   liveRunning: boolean;
   streamGapless: boolean;
   streamTotalDrops: number;
@@ -42,6 +44,7 @@ export const TelemetryStrip: React.FC<TelemetryStripProps> = ({
   status,
   adcRegs,
   dataset,
+  mainsFreq,
   liveRunning,
   streamGapless,
   streamTotalDrops,
@@ -52,6 +55,37 @@ export const TelemetryStrip: React.FC<TelemetryStripProps> = ({
 }) => {
   const m = dataset?.metrics;
   const h = dataset?.header;
+
+  const freqHz = mainsFreq?.freqHz ?? m?.estFreqHz ?? null;
+  const nominalHz = mainsFreq?.nominalHz ?? (freqHz !== null && freqHz >= 45 && freqHz <= 55 ? 50 : freqHz !== null && freqHz > 55 && freqHz <= 65 ? 60 : null);
+  const devMhz =
+    mainsFreq?.deviationMhz ?? (freqHz !== null && nominalHz !== null ? (freqHz - nominalHz) * 1000 : null);
+  const periodMs = mainsFreq?.periodMs ?? (freqHz !== null && freqHz > 0 ? 1000 / freqHz : null);
+  const freqClass =
+    devMhz !== null && Math.abs(devMhz) >= 500
+      ? 'error'
+      : devMhz !== null && Math.abs(devMhz) >= 200
+        ? 'warn'
+        : '';
+  const freqDisp =
+    freqHz !== null && Number.isFinite(freqHz)
+      ? {
+          num: freqHz >= 40 && freqHz <= 70 ? freqHz.toFixed(3) : freqHz >= 1000 ? (freqHz / 1000).toFixed(3) : freqHz.toFixed(2),
+          u: freqHz >= 1000 ? 'kHz' : 'Hz',
+        }
+      : { num: '---', u: 'Hz' };
+  const freqSub =
+    freqHz !== null
+      ? devMhz !== null
+        ? `Δ ${devMhz >= 0 ? '+' : ''}${Math.round(devMhz)} mHz · ${periodMs?.toFixed(2) ?? '—'} ms${mainsFreq && mainsFreq.windowCycles >= 2 ? ` · ${Math.round(mainsFreq.windowCycles)} cyc` : ''}`
+        : `${periodMs?.toFixed(3) ?? '—'} ms period`
+      : m
+        ? 'DC / No AC'
+        : '50 / 60 Hz grid';
+  const freqTitle =
+    mainsFreq && mainsFreq.minHz !== null && mainsFreq.maxHz !== null
+      ? `Session range: ${mainsFreq.minHz.toFixed(3)} .. ${mainsFreq.maxHz.toFixed(3)} Hz (${Math.round(mainsFreq.windowCycles)}-cycle OLS window)`
+      : 'Mains voltage fundamental frequency (LPF + zero-crossing OLS)';
 
   const vDisp = m
     ? adcMillivolts
@@ -162,9 +196,20 @@ export const TelemetryStrip: React.FC<TelemetryStripProps> = ({
           </div>
           <span className="hero-metric-sub">
             {m
-              ? `${m.apparentPowerVa.toFixed(1)} VA · PF ${m.powerFactor.toFixed(2)}${m.estFreqHz ? ` · ${m.estFreqHz.toFixed(2)} Hz` : ''}`
-              : 'VA / PF / Freq'}
+              ? `${m.apparentPowerVa.toFixed(1)} VA · PF ${m.powerFactor.toFixed(2)}`
+              : 'VA / Power Factor'}
           </span>
+        </div>
+
+        <div className="hero-metric" title={freqTitle}>
+          <span className="hero-metric-label">
+            {nominalHz ? `Mains Freq (${nominalHz} Hz)` : 'Mains Frequency'}
+          </span>
+          <div className={`hero-metric-top metric-f ${freqClass}`}>
+            <span className="hero-metric-val">{freqDisp.num}</span>
+            <span className="hero-metric-unit">{freqDisp.u}</span>
+          </div>
+          <span className="hero-metric-sub">{freqSub}</span>
         </div>
       </div>
 

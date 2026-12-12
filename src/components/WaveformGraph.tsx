@@ -104,6 +104,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   const [showI, setShowI] = useState(true);
   const [showP, setShowP] = useState(false);
   const [rollShowP, setRollShowP] = useState(true);
+  const [rollShowF, setRollShowF] = useState(false);
   const [rollSubMode, setRollSubMode] = useState<'trend' | 'wave'>('trend');
   const [rollWindowSec, setRollWindowSec] = useState<10 | 30 | 60 | 300>(30);
   const [rollClockMs, setRollClockMs] = useState<number>(() => Date.now());
@@ -222,6 +223,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     const colV = getVar('--metric-voltage', '#05bafa');
     const colI = getVar('--metric-current', '#22c55e');
     const colP = getVar('--metric-power', '#f6941f');
+    const colF = getVar('--metric-freq', '#c86bff');
     const divider = getVar('--border-panel', 'rgba(255,255,255,0.2)');
 
     ctx.fillStyle = bg;
@@ -231,8 +233,14 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       !adcMillivolts &&
       ((viewMode === 'roll' && rollSubMode === 'trend' && rollShowP) ||
         ((viewMode === 'time' || viewMode === 'split') && showP));
+    const freqNeedsOuterRight =
+      viewMode === 'roll' &&
+      rollSubMode === 'trend' &&
+      rollShowF &&
+      showV &&
+      ((showI && !powerAxisActive) || (!showI && powerAxisActive));
     const padL = 66;
-    const padR = powerAxisActive && showI ? 132 : 66;
+    const padR = (powerAxisActive && showI) || freqNeedsOuterRight ? 132 : 66;
     const pw = W - padL - padR;
     ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
 
@@ -425,6 +433,20 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         const [vRawMin, vRawMax] = minMaxOf(getV);
         const [iRawMin, iRawMax] = minMaxOf(getI);
         const [pRawMin, pRawMax] = minMaxOf(getP);
+        let fRawMin = Infinity;
+        let fRawMax = -Infinity;
+        for (const p of pts) {
+          if (p.tMs < tStart && pts.length > 1) continue;
+          if (p.estFreqHz !== null && Number.isFinite(p.estFreqHz)) {
+            if (p.estFreqHz < fRawMin) fRawMin = p.estFreqHz;
+            if (p.estFreqHz > fRawMax) fRawMax = p.estFreqHz;
+          }
+        }
+        const hasFreqPts = Number.isFinite(fRawMin) && Number.isFinite(fRawMax);
+        if (!hasFreqPts) {
+          fRawMin = 49.9;
+          fRawMax = 50.1;
+        }
 
         const vAxis = computeNiceYAxis(vRawMin, vRawMax, yScaleMode, {
           minHalfSpan: adcMillivolts ? 0.5 : 1.0,
@@ -439,6 +461,29 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
           forcedDivCount: vAxis.divCount,
           minHalfSpan: 0.5,
         });
+        // Frequency axis: ±0 centers symmetrically on 50/60 Hz nominal, 0+ anchors nominal on a gridline,
+        // FIT zooms tightly around live grid drift (never squashed down to 0 Hz).
+        const midF = (fRawMin + fRawMax) * 0.5;
+        const nomF = midF >= 45 && midF <= 55 ? 50 : midF > 55 && midF <= 65 ? 60 : null;
+        const fAxisMode: YScaleMode = yScaleMode === 'lock' ? 'fit' : yScaleMode;
+        const fAxis: AxisScale =
+          nomF !== null && fAxisMode !== 'fit'
+            ? (() => {
+                const rel = computeNiceYAxis(fRawMin - nomF, fRawMax - nomF, fAxisMode, {
+                  forcedDivCount: vAxis.divCount,
+                  minHalfSpan: 0.05,
+                });
+                return {
+                  ...rel,
+                  min: rel.min + nomF,
+                  max: rel.max + nomF,
+                  ticks: rel.ticks.map((t) => t + nomF),
+                };
+              })()
+            : computeNiceYAxis(fRawMin, fRawMax, 'fit', {
+                forcedDivCount: vAxis.divCount,
+                minHalfSpan: 0.05,
+              });
 
         lastYBoundsRef.current = { vMin: vAxis.min, vMax: vAxis.max, iMin: iAxis.min, iMax: iAxis.max };
 
@@ -520,6 +565,67 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         if (showV) drawRollSeries(getV, vAxis, colV, 2.0, 0.08);
         if (showI) drawRollSeries(getI, iAxis, colI, 1.9, 0.06);
 
+        if (rollShowF && hasFreqPts) {
+          // Nominal 50/60 Hz grid reference line
+          const midF = (fRawMin + fRawMax) * 0.5;
+          const nomF = midF >= 45 && midF <= 55 ? 50 : midF > 55 && midF <= 65 ? 60 : null;
+          if (nomF !== null && nomF >= fAxis.min && nomF <= fAxis.max) {
+            const yNom = yOf(nomF, fAxis);
+            ctx.save();
+            ctx.strokeStyle = colF;
+            ctx.globalAlpha = 0.45;
+            ctx.lineWidth = 1.2;
+            ctx.setLineDash([5, 4]);
+            ctx.beginPath();
+            ctx.moveTo(padL, yNom);
+            ctx.lineTo(W - padR, yNom);
+            ctx.stroke();
+            ctx.fillStyle = colF;
+            ctx.globalAlpha = 0.8;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'bottom';
+            ctx.fillText(`${nomF.toFixed(2)} Hz nom`, padL + 6, yNom - 2);
+            ctx.restore();
+          }
+
+          // Plot mains frequency series (breaking cleanly across null/DC intervals)
+          ctx.save();
+          ctx.strokeStyle = colF;
+          ctx.lineWidth = 2.0;
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          let segOpen = false;
+          let lastFx = padL;
+          let lastFy = plotTop + plotH / 2;
+          let drewAny = false;
+          for (let i = 0; i < pts.length; i++) {
+            const fVal = pts[i].estFreqHz;
+            if (fVal === null || !Number.isFinite(fVal)) {
+              segOpen = false;
+              continue;
+            }
+            const x = xOfT(pts[i].tMs);
+            const y = yOf(fVal, fAxis);
+            if (!segOpen) {
+              ctx.moveTo(x, y);
+              segOpen = true;
+            } else {
+              ctx.lineTo(x, y);
+            }
+            lastFx = x;
+            lastFy = y;
+            drewAny = true;
+          }
+          ctx.stroke();
+          if (drewAny) {
+            ctx.fillStyle = colF;
+            ctx.beginPath();
+            ctx.arc(lastFx, lastFy, 3.2, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+
         // Draw prominent red vertical markers wherever a stream gap/drop occurred
         const colErr = getVar('--status-error', '#ef4444');
         for (const p of pts) {
@@ -544,24 +650,60 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         }
         ctx.restore();
 
-        drawYAxisLabels(plotTop, plotH, vAxis, 'left', vUnit, showV ? colV : textMuted);
+        // Smart axis assignment for V, I, P, and F
+        const showPNow = rollShowP && !adcMillivolts;
+        let freqAxisPlaced = false;
+        if (showV) {
+          drawYAxisLabels(plotTop, plotH, vAxis, 'left', vUnit, colV);
+        } else if (rollShowF) {
+          drawYAxisLabels(plotTop, plotH, fAxis, 'left', 'Hz', colF);
+          freqAxisPlaced = true;
+        } else {
+          drawYAxisLabels(plotTop, plotH, vAxis, 'left', vUnit, textMuted);
+        }
+
         if (showI) {
           drawYAxisLabels(plotTop, plotH, iAxis, 'right', iUnit, colI);
-          if (rollShowP && !adcMillivolts) {
+          if (showPNow) {
             drawYAxisLabels(plotTop, plotH, pAxis, 'right-outer', 'W', colP);
+          } else if (rollShowF && !freqAxisPlaced) {
+            drawYAxisLabels(plotTop, plotH, fAxis, 'right-outer', 'Hz', colF);
+            freqAxisPlaced = true;
           }
-        } else if (rollShowP && !adcMillivolts) {
+        } else if (showPNow) {
           drawYAxisLabels(plotTop, plotH, pAxis, 'right', 'W', colP);
+          if (rollShowF && !freqAxisPlaced) {
+            drawYAxisLabels(plotTop, plotH, fAxis, 'right-outer', 'Hz', colF);
+            freqAxisPlaced = true;
+          }
+        } else if (rollShowF && !freqAxisPlaced) {
+          drawYAxisLabels(plotTop, plotH, fAxis, 'right', 'Hz', colF);
+          freqAxisPlaced = true;
         } else {
           drawYAxisLabels(plotTop, plotH, iAxis, 'right', iUnit, textMuted);
+        }
+
+        // If all 4 traces (V, I, P, F) are enabled simultaneously, show crisp top-right F scale badge
+        if (rollShowF && !freqAxisPlaced) {
+          ctx.save();
+          ctx.fillStyle = colF;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'top';
+          ctx.fillText(
+            `F: ${fAxis.min.toFixed(2)}–${fAxis.max.toFixed(2)} Hz (${formatAxisTick(fAxis.step, fAxis.step, 'Hz/div')})`,
+            W - padR - 6,
+            plotTop + 5,
+          );
+          ctx.restore();
         }
         drawXTickLabels(plotTop, plotH, xItems);
 
         let rollCursor =
           `Rolling ${rollWindowSec >= 120 ? `${rollWindowSec / 60}m` : `${rollWindowSec}s`} · ` +
-          `${formatAxisTick(vAxis.step, vAxis.step, `${vUnit}/div`)} · ` +
-          `${formatAxisTick(iAxis.step, iAxis.step, `${iUnit}/div`)}` +
-          `${rollShowP && !adcMillivolts ? ` · ${formatAxisTick(pAxis.step, pAxis.step, 'W/div')}` : ''} · ${pts.length} pts`;
+          `${showV ? formatAxisTick(vAxis.step, vAxis.step, `${vUnit}/div`) : ''}` +
+          `${showV && showI ? ' · ' : ''}${showI ? formatAxisTick(iAxis.step, iAxis.step, `${iUnit}/div`) : ''}` +
+          `${showPNow ? ` · ${formatAxisTick(pAxis.step, pAxis.step, 'W/div')}` : ''}` +
+          `${rollShowF ? ` · ${formatAxisTick(fAxis.step, fAxis.step, 'Hz/div')}` : ''} · ${pts.length} pts`;
 
         if (hover && hover.yFrac * H >= plotTop && hover.yFrac * H <= plotTop + plotH) {
           const hx = Math.max(padL, Math.min(W - padR, hover.xFrac * W));
@@ -604,13 +746,19 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
             ctx.arc(bx, yOf(getP(best), pAxis), 4, 0, Math.PI * 2);
             ctx.fill();
           }
+          if (rollShowF && best.estFreqHz !== null && Number.isFinite(best.estFreqHz)) {
+            ctx.fillStyle = colF;
+            ctx.beginPath();
+            ctx.arc(bx, yOf(best.estFreqHz, fAxis), 4, 0, Math.PI * 2);
+            ctx.fill();
+          }
 
           const ago = Math.max(0, (tNow - best.tMs) / 1000);
           rollCursor =
             `-${ago.toFixed(1)}s · V=${getV(best).toFixed(adcMillivolts ? 2 : 1)} ${vUnit} · ` +
             `I=${getI(best).toFixed(adcMillivolts ? 2 : 3)} ${iUnit} · ` +
             `P=${best.realPowerW.toFixed(1)} W · PF=${best.powerFactor.toFixed(2)} · ` +
-            `${best.estFreqHz ? `${best.estFreqHz.toFixed(2)} Hz · ` : ''}RTT ${best.transferMs.toFixed(0)} ms`;
+            `${best.estFreqHz !== null ? `F=${best.estFreqHz.toFixed(3)} Hz · ` : ''}RTT ${best.transferMs.toFixed(0)} ms`;
         }
 
         setCursorInfo(rollCursor);
@@ -1073,6 +1221,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     rollWindowSec,
     rollClockMs,
     rollShowP,
+    rollShowF,
     liveRunning,
     acCoupling,
     adcMillivolts,
@@ -1089,13 +1238,17 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     themeKey,
   ]);
 
-  const curPadR =
+  const curPowerActive =
     !adcMillivolts &&
-    showI &&
     ((viewMode === 'roll' && rollSubMode === 'trend' && rollShowP) ||
-      ((viewMode === 'time' || viewMode === 'split') && showP))
-      ? 132
-      : 66;
+      ((viewMode === 'time' || viewMode === 'split') && showP));
+  const curFreqOuter =
+    viewMode === 'roll' &&
+    rollSubMode === 'trend' &&
+    rollShowF &&
+    showV &&
+    ((showI && !curPowerActive) || (!showI && curPowerActive));
+  const curPadR = (curPowerActive && showI) || curFreqOuter ? 132 : 66;
 
   const handleWheel: React.WheelEventHandler<HTMLCanvasElement> = (e) => {
     e.preventDefault();
@@ -1333,6 +1486,16 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
               onClick={() => (viewMode === 'roll' ? setRollShowP((v) => !v) : setShowP((v) => !v))}
             >
               P
+            </button>
+          )}
+          {viewMode === 'roll' && rollSubMode === 'trend' && (
+            <button
+              className={`btn ${rollShowF ? 'btn-active' : ''}`}
+              style={{ color: rollShowF ? 'var(--metric-freq)' : undefined }}
+              onClick={() => setRollShowF((v) => !v)}
+              title="Toggle live mains frequency trace (Hz)"
+            >
+              F
             </button>
           )}
           {(viewMode !== 'roll' || rollSubMode === 'wave') && (

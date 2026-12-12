@@ -416,14 +416,14 @@ html, body, #root {
 .hero-metrics {
   display: flex;
   align-items: baseline;
-  gap: 22px;
+  gap: 18px;
   flex-wrap: wrap;
 }
 
 .hero-metric {
   display: flex;
   flex-direction: column;
-  min-width: 138px;
+  min-width: 126px;
 }
 
 .hero-metric-top {
@@ -468,6 +468,9 @@ html, body, #root {
 .metric-v { color: var(--metric-voltage); }
 .metric-i { color: var(--metric-current); }
 .metric-p { color: var(--metric-power); }
+.metric-f { color: var(--metric-freq); }
+.metric-f.warn { color: var(--status-warn); }
+.metric-f.error { color: var(--status-error); }
 
 .status-clusters {
   margin-left: auto;

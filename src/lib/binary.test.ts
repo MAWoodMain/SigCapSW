@@ -11,9 +11,11 @@ import {
   rollHistoryToCsv,
 } from './binary';
 import {
+  MainsFreqTracker,
   applySoftFilter,
   computeFft,
   computeMetrics,
+  estimateMainsFrequency,
   foldAliasFreq,
   generateDemoDataset,
 } from './dsp';
@@ -271,5 +273,71 @@ describe('DSP metrics & FFT', () => {
     });
     expect(filtered.metrics.vDc).toBeCloseTo(50.0, 2);
     expect(filtered.metrics.vAcRms).toBeLessThan(0.05);
+  });
+
+  it('measures 50/60 Hz mains frequency accurately (<0.01 Hz) despite 30.6 kHz chopper ripple and DC offset', () => {
+    const fs = 80000;
+    const n = 4800; // 60 ms (~3 cycles)
+    for (const targetHz of [49.873, 50.0, 60.025]) {
+      const v = new Float64Array(n);
+      for (let k = 0; k < n; k++) {
+        const t = k / fs;
+        const w = 2 * Math.PI * targetHz * t + 0.4;
+        v[k] =
+          3.2 + // DC offset
+          325 * Math.sin(w) -
+          8.5 * Math.sin(3 * w) +
+          3.1 * Math.sin(5 * w) +
+          2.5 * Math.sin(2 * Math.PI * 30600 * t); // heavy AMC3330 chopper ripple
+      }
+      const res = estimateMainsFrequency(v, fs);
+      expect(res.freqHz).not.toBeNull();
+      expect(Math.abs((res.freqHz as number) - targetHz)).toBeLessThan(0.01);
+    }
+
+    // Pure DC must return null
+    const dc = new Float64Array(2000).fill(50.0);
+    expect(estimateMainsFrequency(dc, fs).freqHz).toBeNull();
+  });
+
+  it('tracks continuous gapless mains frequency to <2 mHz and resets cleanly on stream gaps', () => {
+    const fs = 80000;
+    const chunkLen = 3200; // 40 ms chunks
+    const targetHz = 49.942;
+    const tracker = new MainsFreqTracker(1.0);
+    let lastSnap = null;
+    let sampleIdx = 0;
+
+    for (let c = 0; c < 35; c++) {
+      const v = new Float64Array(chunkLen);
+      for (let k = 0; k < chunkLen; k++) {
+        const t = (sampleIdx + k) / fs;
+        const w = 2 * Math.PI * targetHz * t;
+        v[k] = -1.8 + 325 * Math.sin(w) - 7 * Math.sin(3 * w) + 2.0 * Math.sin(2 * Math.PI * 30600 * t);
+      }
+      sampleIdx += chunkLen;
+      lastSnap = tracker.pushChunk(v, fs, 230, 0);
+    }
+
+    expect(lastSnap).not.toBeNull();
+    expect(lastSnap!.freqHz).not.toBeNull();
+    expect(Math.abs(lastSnap!.freqHz! - targetHz)).toBeLessThan(0.002);
+    expect(lastSnap!.nominalHz).toBe(50);
+    expect(Math.abs(lastSnap!.deviationMhz! - -58)).toBeLessThan(2.5);
+    expect(lastSnap!.windowCycles).toBeGreaterThanOrEqual(45);
+
+    // Inject a 250-sample gap (phase discontinuity) and verify tracker resets without false spike
+    sampleIdx += 250;
+    const afterGap = new Float64Array(chunkLen);
+    for (let k = 0; k < chunkLen; k++) {
+      const t = (sampleIdx + k) / fs;
+      afterGap[k] = 325 * Math.sin(2 * Math.PI * targetHz * t);
+    }
+    const postGapSnap = tracker.pushChunk(afterGap, fs, 230, 250);
+    // After a reset with 40 ms of clean data, cycles should be reset small (<=2) and accurate if non-null
+    expect(postGapSnap.windowCycles).toBeLessThanOrEqual(2);
+    if (postGapSnap.freqHz !== null) {
+      expect(Math.abs(postGapSnap.freqHz - targetHz)).toBeLessThan(0.05);
+    }
   });
 });

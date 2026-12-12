@@ -151,6 +151,16 @@ export interface BinaryCaptureHeader {
   headerCrc32: number;
 }
 
+export interface MainsFreqSnapshot {
+  freqHz: number | null;
+  nominalHz: 50 | 60 | null;
+  deviationMhz: number | null;
+  periodMs: number | null;
+  windowCycles: number;
+  minHz: number | null;
+  maxHz: number | null;
+}
+
 export interface CaptureMetrics {
   vRms: number;
   vAcRms: number;
