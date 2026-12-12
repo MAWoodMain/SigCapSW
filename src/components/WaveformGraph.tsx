@@ -113,9 +113,10 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   const [rollClockMs, setRollClockMs] = useState<number>(() => Date.now());
   const [fftLog, setFftLog] = useState(true);
   const [zoom, setZoom] = useState<{ start: number; end: number }>({ start: 0, end: 1 });
+  const [fftZoom, setFftZoom] = useState<{ start: number; end: number }>({ start: 0, end: 1 });
   const [hover, setHover] = useState<{ xFrac: number; yFrac: number } | null>(null);
   const [sizeTick, setSizeTick] = useState(0);
-  const dragRef = useRef<{ startX: number; startZoom: { start: number; end: number } } | null>(null);
+  const dragRef = useRef<{ target: 'wave' | 'fft'; startX: number; startZoom: { start: number; end: number } } | null>(null);
 
   // Track last rendered V & I Y-bounds so clicking LOCK snapshots them seamlessly
   const lastYBoundsRef = useRef<{ vMin: number; vMax: number; iMin: number; iMax: number }>({
@@ -448,8 +449,8 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
 
       const bins = fV.freqsHz.length;
       const fNyq = specFsHz / 2;
-      const b0 = Math.max(1, Math.floor(zoom.start * (bins - 1)));
-      const b1 = Math.min(bins - 1, Math.max(b0 + 2, Math.ceil(zoom.end * (bins - 1))));
+      const b0 = Math.max(1, Math.floor(fftZoom.start * (bins - 1)));
+      const b1 = Math.min(bins - 1, Math.max(b0 + 4, Math.ceil(fftZoom.end * (bins - 1))));
 
       let fftYAxis: AxisScale;
       if (fftLog) {
@@ -1143,6 +1144,44 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       let waveCursor =
         `Rolling waveform (${winLbl}) · ${formatAxisTick(vAxis.step, vAxis.step, `${vUnit}/div`)} · ` +
         `${visCount.toLocaleString()} / ${ringLen.toLocaleString()} pts @ ${(wFs / 1000).toFixed(1)} kSPS`;
+
+      if (hover && hover.yFrac * H >= plotTop && hover.yFrac * H <= plotTop + plotH) {
+        const hx = Math.max(padL, Math.min(W - padR, hover.xFrac * W));
+        const frac = (hx - padL) / pw;
+        const kRel = Math.max(0, Math.min(visCount - 1, Math.round(frac * (visCount - 1))));
+        const pIdx = physAt(kRel);
+        const vVal = wV[pIdx] - vMean;
+        const iVal = wI[pIdx] - iMean;
+
+        ctx.save();
+        ctx.strokeStyle = textPrim;
+        ctx.globalAlpha = 0.45;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(hx, plotTop);
+        ctx.lineTo(hx, plotTop + plotH);
+        ctx.stroke();
+        ctx.restore();
+
+        if (showV) {
+          ctx.fillStyle = colV;
+          ctx.beginPath();
+          ctx.arc(hx, yOf(vVal, vAxis), 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        if (showI) {
+          ctx.fillStyle = colI;
+          ctx.beginPath();
+          ctx.arc(hx, yOf(iVal, iAxis), 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        const agoMs = ((winLen - 1 - (idx0 + kRel)) / wFs) * 1000;
+        const tStr = agoMs >= 1000 ? `-${(agoMs / 1000).toFixed(4)} s` : `-${agoMs.toFixed(3)} ms`;
+        const pW = ring.vVolts[pIdx] * ring.iAmps[pIdx];
+        waveCursor = `${tStr} · V=${vVal.toFixed(2)} ${vUnit} · I=${iVal.toFixed(4)} ${iUnit} · P=${pW.toFixed(2)} W`;
+      }
+
       if (rollShowFft) {
         const fftCur = renderFftPane(fftV, fftI, fftFsHz, rollFftTop, rollFftH, vUnit, iUnit);
         if (fftCur) waveCursor = fftCur;
@@ -1361,6 +1400,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     showP,
     fftLog,
     zoom,
+    fftZoom,
     hover,
     sizeTick,
     themeKey,
@@ -1378,14 +1418,35 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     ((showI && !curPowerActive) || (!showI && curPowerActive));
   const curPadR = (curPowerActive && showI) || curFreqOuter ? 132 : 66;
 
+  // Compute dynamic minimum X-zoom span so you can zoom all the way down to ~24 individual samples
+  // (e.g. ~300 µs inside a 5-second 400,000-sample capture at 80 kSPS!)
+  const activeWaveSamples =
+    viewMode === 'roll' && rollSubMode === 'wave' && rollWave
+      ? Math.min(rollWave.length, Math.max(64, Math.round((rollWave.sampleRateHz * rollWaveWindowMs) / 1000)))
+      : dataset?.header.sampleCount ?? 4096;
+  const waveMinSpan = Math.max(1e-5, 24 / Math.max(64, activeWaveSamples));
+  const fftMinSpan = Math.max(0.002, 16 / Math.max(64, fftV?.freqsHz.length ?? 4096));
+
+  const isFftTarget = (clientY: number, rect: DOMRect): boolean => {
+    if (viewMode === 'fft') return true;
+    const hasSplitFft = viewMode === 'split' || (viewMode === 'roll' && rollShowFft);
+    if (!hasSplitFft) return false;
+    if (viewMode === 'roll' && rollSubMode === 'trend') return true;
+    const yFrac = (clientY - rect.top) / Math.max(1, rect.height);
+    return yFrac > 0.57;
+  };
+
   const handleWheel: React.WheelEventHandler<HTMLCanvasElement> = (e) => {
     e.preventDefault();
     const rect = e.currentTarget.getBoundingClientRect();
     const frac = Math.max(0, Math.min(1, (e.clientX - rect.left - 66) / Math.max(1, rect.width - 66 - curPadR)));
-    const factor = e.deltaY < 0 ? 0.72 : 1.38;
-    setZoom((z) => {
+    const factor = e.deltaY < 0 ? 0.68 : 1.45;
+    const targetFft = isFftTarget(e.clientY, rect);
+    const minSpan = targetFft ? fftMinSpan : waveMinSpan;
+    const setter = targetFft ? setFftZoom : setZoom;
+    setter((z) => {
       const span = z.end - z.start;
-      const nextSpan = Math.max(0.005, Math.min(1, span * factor));
+      const nextSpan = Math.max(minSpan, Math.min(1, span * factor));
       const anchor = z.start + frac * span;
       let s = anchor - frac * nextSpan;
       let en = s + nextSpan;
@@ -1396,7 +1457,13 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   };
 
   const handleMouseDown: React.MouseEventHandler<HTMLCanvasElement> = (e) => {
-    dragRef.current = { startX: e.clientX, startZoom: zoom };
+    const rect = e.currentTarget.getBoundingClientRect();
+    const targetFft = isFftTarget(e.clientY, rect);
+    dragRef.current = {
+      target: targetFft ? 'fft' : 'wave',
+      startX: e.clientX,
+      startZoom: targetFft ? fftZoom : zoom,
+    };
   };
 
   const handleMouseMove: React.MouseEventHandler<HTMLCanvasElement> = (e) => {
@@ -1413,7 +1480,9 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       let en = end - dx * span;
       if (s < 0) { en -= s; s = 0; }
       if (en > 1) { s -= en - 1; en = 1; }
-      setZoom({ start: Math.max(0, s), end: Math.min(1, en) });
+      const next = { start: Math.max(0, s), end: Math.min(1, en) };
+      if (dragRef.current.target === 'fft') setFftZoom(next);
+      else setZoom(next);
     }
   };
 
@@ -1422,13 +1491,21 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   };
 
   const zoomStep = (factor: number) => {
-    setZoom((z) => {
+    const targetFft = viewMode === 'fft' || (viewMode === 'roll' && rollSubMode === 'trend');
+    const minSpan = targetFft ? fftMinSpan : waveMinSpan;
+    const setter = targetFft ? setFftZoom : setZoom;
+    setter((z) => {
       const mid = (z.start + z.end) / 2;
-      const nextSpan = Math.max(0.005, Math.min(1, (z.end - z.start) * factor));
+      const nextSpan = Math.max(minSpan, Math.min(1, (z.end - z.start) * factor));
       const s = Math.max(0, mid - nextSpan / 2);
       const en = Math.min(1, s + nextSpan);
       return { start: en - nextSpan < 0 ? 0 : en - nextSpan, end: en };
     });
+  };
+
+  const resetAllZoom = () => {
+    setZoom({ start: 0, end: 1 });
+    setFftZoom({ start: 0, end: 1 });
   };
 
   return (
@@ -1685,9 +1762,9 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
           )}
           {(viewMode !== 'roll' || rollSubMode === 'wave' || rollShowFft) && (
             <>
-              <button className="btn" onClick={() => zoomStep(0.6)} title="Zoom X in">+</button>
-              <button className="btn" onClick={() => zoomStep(1.6)} title="Zoom X out">−</button>
-              <button className="btn" onClick={() => setZoom({ start: 0, end: 1 })} title="Reset X zoom to 100%">100%</button>
+              <button className="btn" onClick={() => zoomStep(0.5)} title="Zoom X in">+</button>
+              <button className="btn" onClick={() => zoomStep(2.0)} title="Zoom X out">−</button>
+              <button className="btn" onClick={resetAllZoom} title="Reset X zoom to 100%">100%</button>
             </>
           )}
           <button
@@ -1714,7 +1791,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
               dragRef.current = null;
               setHover(null);
             }}
-            onDoubleClick={() => setZoom({ start: 0, end: 1 })}
+            onDoubleClick={resetAllZoom}
           />
 
           {!dataset && (
