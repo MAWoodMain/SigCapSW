@@ -45,6 +45,8 @@ interface WaveformGraphProps {
   filterCfg: SoftFilterConfig;
   graphPrefs: GraphDisplayPrefs;
   onPatchGraphPrefs: (patch: Partial<GraphDisplayPrefs>) => void;
+  waveZoom: { start: number; end: number };
+  onChangeWaveZoom: React.Dispatch<React.SetStateAction<{ start: number; end: number }>>;
   yScaleMode: YScaleMode;
   manualY: ManualYBounds;
   connected: boolean;
@@ -98,6 +100,8 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   filterCfg,
   graphPrefs,
   onPatchGraphPrefs,
+  waveZoom: zoom,
+  onChangeWaveZoom: setZoom,
   yScaleMode,
   manualY,
   connected,
@@ -149,7 +153,6 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   const setFftLog = (fn: (v: boolean) => boolean) => onPatchGraphPrefs({ fftLog: fn(fftLog) });
 
   const [rollClockMs, setRollClockMs] = useState<number>(() => Date.now());
-  const [zoom, setZoom] = useState<{ start: number; end: number }>({ start: 0, end: 1 });
   const [fftZoom, setFftZoom] = useState<{ start: number; end: number }>({ start: 0, end: 1 });
   const [hover, setHover] = useState<{ xFrac: number; yFrac: number } | null>(null);
   const [dragSel, setDragSel] = useState<{ target: 'wave' | 'fft'; x0Frac: number; x1Frac: number } | null>(null);

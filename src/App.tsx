@@ -136,6 +136,7 @@ export const App: React.FC = () => {
   const patchGraphPrefs = useCallback((patch: Partial<GraphDisplayPrefs>) => {
     setGraphPrefs((prev) => ({ ...prev, ...patch }));
   }, []);
+  const [waveZoom, setWaveZoom] = useState<{ start: number; end: number }>({ start: 0, end: 1 });
 
   const [acCoupling, setAcCoupling] = useState(initialPrefs.acCoupling);
   const [adcMillivolts, setAdcMillivolts] = useState(initialPrefs.adcMillivolts);
@@ -870,6 +871,8 @@ export const App: React.FC = () => {
           filterCfg={filterCfg}
           graphPrefs={graphPrefs}
           onPatchGraphPrefs={patchGraphPrefs}
+          waveZoom={waveZoom}
+          onChangeWaveZoom={setWaveZoom}
           yScaleMode={activeYScaleMode}
           manualY={manualY}
           connected={transport !== null}
@@ -900,6 +903,17 @@ export const App: React.FC = () => {
           onToggleCollapse={() => setDockCollapsed((v) => !v)}
           logs={logs}
           onClearLogs={() => setLogs([])}
+          dataset={displayDataset}
+          rollWave={rollWave}
+          rollHistory={rollHistory}
+          viewMode={graphView}
+          rollSubMode={graphPrefs.rollSubMode}
+          rollWindowSec={graphPrefs.rollWindowSec}
+          rollWaveWindowMs={graphPrefs.rollWaveWindowMs}
+          waveZoom={waveZoom}
+          filterCfg={filterCfg}
+          adcMillivolts={adcMillivolts}
+          liveRunning={liveRunning}
           captureOpts={captureOpts}
           liveIntervalMs={liveIntervalMs}
           onChangeCaptureOpts={setCaptureOpts}
