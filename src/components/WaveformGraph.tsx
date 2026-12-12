@@ -18,6 +18,7 @@ import {
 } from '../lib/dsp';
 import { ROLL_WAVE_WINDOWS_MS, RollWaveSnapshot, RollWaveWindowMs } from '../lib/rollRing';
 import { StoredFftScope, StoredRollSubMode, StoredRollTrendSec } from '../lib/storage';
+import { TREND_INTERVALS_MS, TrendIntervalMs } from '../lib/trend';
 import { CaptureDataset, RollPoint, SoftFilterConfig } from '../lib/types';
 import { GraphViewMode } from './TopMenuBar';
 
@@ -31,6 +32,8 @@ export interface GraphDisplayPrefs {
   rollSubMode: StoredRollSubMode;
   rollWindowSec: StoredRollTrendSec;
   rollWaveWindowMs: RollWaveWindowMs;
+  trendIntervalMs: TrendIntervalMs;
+  trendCycleLock: boolean;
   fftLog: boolean;
   fftScope: StoredFftScope;
 }
@@ -140,6 +143,8 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     rollSubMode,
     rollWindowSec,
     rollWaveWindowMs,
+    trendIntervalMs,
+    trendCycleLock,
     fftLog,
     fftScope,
   } = graphPrefs;
@@ -152,6 +157,9 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   const setRollSubMode = (v: StoredRollSubMode) => onPatchGraphPrefs({ rollSubMode: v });
   const setRollWindowSec = (v: StoredRollTrendSec) => onPatchGraphPrefs({ rollWindowSec: v });
   const setRollWaveWindowMs = (v: RollWaveWindowMs) => onPatchGraphPrefs({ rollWaveWindowMs: v });
+  const setTrendIntervalMs = (v: TrendIntervalMs) => onPatchGraphPrefs({ trendIntervalMs: v });
+  const setTrendCycleLock = (fn: (v: boolean) => boolean) =>
+    onPatchGraphPrefs({ trendCycleLock: fn(trendCycleLock) });
   const setFftLog = (fn: (v: boolean) => boolean) => onPatchGraphPrefs({ fftLog: fn(fftLog) });
   const setFftScope = (v: StoredFftScope) => onPatchGraphPrefs({ fftScope: v });
 
@@ -1222,8 +1230,9 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         }
         drawXTickLabels(plotTop, plotH, xItems);
 
+        const aggLbl = `${trendIntervalMs >= 1000 ? `${trendIntervalMs / 1000}s` : `${trendIntervalMs}ms`} ${trendCycleLock ? 'CYC' : 'FIX'}`;
         let rollCursor =
-          `Rolling ${isZoomedTrend ? formatSpanSec(winMs / 1000) : rollWindowSec >= 120 ? `${rollWindowSec / 60}m` : `${rollWindowSec}s`} · ` +
+          `Rolling ${isZoomedTrend ? formatSpanSec(winMs / 1000) : rollWindowSec >= 120 ? `${rollWindowSec / 60}m` : `${rollWindowSec}s`} (${aggLbl}) · ` +
           `${showV ? formatAxisTick(vAxis.step, vAxis.step, `${vUnit}/div`) : ''}` +
           `${showV && showI ? ' · ' : ''}${showI ? formatAxisTick(iAxis.step, iAxis.step, `${iUnit}/div`) : ''}` +
           `${showPNow ? ` · ${formatAxisTick(pAxis.step, pAxis.step, 'W/div')}` : ''}` +
@@ -1287,8 +1296,9 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
           }
 
           const ago = Math.max(0, (tNow - best.tMs) / 1000);
+          const cycTag = best.cycleLocked && best.cycles ? `${best.cycles} cyc · ` : '';
           rollCursor =
-            `-${ago.toFixed(1)}s · V=${getV(best).toFixed(adcMillivolts ? 2 : 1)} ${vUnit} · ` +
+            `-${ago.toFixed(2)}s · ${cycTag}V=${getV(best).toFixed(adcMillivolts ? 2 : 1)} ${vUnit} · ` +
             `I=${getI(best).toFixed(adcMillivolts ? 2 : 3)} ${iUnit} · ` +
             `P=${best.realPowerW.toFixed(1)} W · PF=${best.powerFactor.toFixed(2)} · ` +
             `${best.estFreqHz !== null ? `F=${best.estFreqHz.toFixed(3)} Hz · ` : ''}RTT ${best.transferMs.toFixed(0)} ms`;
@@ -1768,6 +1778,8 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     rollSubMode,
     rollWindowSec,
     rollWaveWindowMs,
+    trendIntervalMs,
+    trendCycleLock,
     rollClockMs,
     rollShowP,
     rollShowF,
@@ -2109,20 +2121,48 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
                 </button>
               </div>
               {rollSubMode === 'trend' ? (
-                <div className="seg-group" role="group" aria-label="Rolling trend window">
-                  {([10, 30, 60, 300] as const).map((sec) => (
-                    <button
-                      key={sec}
-                      className={`seg-btn ${rollWindowSec === sec ? 'active' : ''}`}
-                      onClick={() => {
-                        setRollWindowSec(sec);
-                        setZoom({ start: 0, end: 1 });
-                      }}
+                <>
+                  <div className="seg-group" role="group" aria-label="Rolling trend window">
+                    {([10, 30, 60, 300] as const).map((sec) => (
+                      <button
+                        key={sec}
+                        className={`seg-btn ${rollWindowSec === sec ? 'active' : ''}`}
+                        onClick={() => {
+                          setRollWindowSec(sec);
+                          setZoom({ start: 0, end: 1 });
+                        }}
+                      >
+                        {sec >= 60 ? `${sec / 60}m` : `${sec}s`}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="seg-group" role="group" aria-label="Trend aggregation interval and cycle lock">
+                    <select
+                      className="seg-select"
+                      value={trendIntervalMs}
+                      onChange={(e) => setTrendIntervalMs(Number(e.target.value) as TrendIntervalMs)}
+                      title="Trend aggregation window (target duration per trend point)"
+                      aria-label="Trend aggregation interval"
                     >
-                      {sec >= 60 ? `${sec / 60}m` : `${sec}s`}
+                      {TREND_INTERVALS_MS.map((ms) => (
+                        <option key={ms} value={ms}>
+                          {ms >= 1000 ? `${ms / 1000}s` : `${ms}ms`}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      className={`seg-btn ${trendCycleLock ? 'active' : ''}`}
+                      onClick={() => setTrendCycleLock((v) => !v)}
+                      title={
+                        trendCycleLock
+                          ? 'Cycle-locked: integrates exact full AC voltage cycles (zero-crossing to zero-crossing) to eliminate partial-cycle RMS/power ripple'
+                          : 'Fixed-time: integrates fixed millisecond intervals regardless of AC phase'
+                      }
+                    >
+                      {trendCycleLock ? 'CYC LOCK' : 'FIXED'}
                     </button>
-                  ))}
-                </div>
+                  </div>
+                </>
               ) : (
                 <div className="seg-group" role="group" aria-label="Rolling waveform window">
                   {ROLL_WAVE_WINDOWS_MS.map((ms) => (

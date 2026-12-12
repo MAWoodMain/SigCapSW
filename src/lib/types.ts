@@ -215,6 +215,8 @@ export interface RollPoint {
   estFreqHz: number | null;
   transferMs: number;
   droppedSamples: number;
+  cycles?: number;
+  cycleLocked?: boolean;
 }
 
 export interface RollWaveBuffer {

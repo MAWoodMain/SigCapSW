@@ -1,5 +1,6 @@
 import { DEFAULT_MANUAL_Y, ManualYBounds, YScaleMode } from './axis';
 import { ROLL_WAVE_WINDOWS_MS, RollWaveWindowMs } from './rollRing';
+import { TREND_INTERVALS_MS, TrendIntervalMs } from './trend';
 import { CaptureOptions } from './types';
 
 export type StoredGraphView = 'time' | 'fft' | 'split' | 'roll';
@@ -14,6 +15,8 @@ export interface WorkbenchPrefs {
   rollSubMode: StoredRollSubMode;
   rollWindowSec: StoredRollTrendSec;
   rollWaveWindowMs: RollWaveWindowMs;
+  trendIntervalMs: TrendIntervalMs;
+  trendCycleLock: boolean;
   rollShowFft: boolean;
   rollShowP: boolean;
   rollShowF: boolean;
@@ -50,6 +53,8 @@ export const DEFAULT_WORKBENCH_PREFS: WorkbenchPrefs = {
   rollSubMode: 'wave',
   rollWindowSec: 30,
   rollWaveWindowMs: 250,
+  trendIntervalMs: 40,
+  trendCycleLock: true,
   rollShowFft: true,
   rollShowP: true,
   rollShowF: false,
@@ -142,6 +147,11 @@ export function sanitizePrefs(raw: unknown): WorkbenchPrefs {
   )
     ? (r.rollWaveWindowMs as RollWaveWindowMs)
     : def.rollWaveWindowMs;
+  const trendIntervalMs = (TREND_INTERVALS_MS as readonly number[]).includes(
+    r.trendIntervalMs as number,
+  )
+    ? (r.trendIntervalMs as TrendIntervalMs)
+    : def.trendIntervalMs;
 
   return {
     captureOpts,
@@ -153,6 +163,9 @@ export function sanitizePrefs(raw: unknown): WorkbenchPrefs {
     rollSubMode,
     rollWindowSec,
     rollWaveWindowMs,
+    trendIntervalMs,
+    trendCycleLock:
+      typeof r.trendCycleLock === 'boolean' ? r.trendCycleLock : def.trendCycleLock,
     rollShowFft: typeof r.rollShowFft === 'boolean' ? r.rollShowFft : def.rollShowFft,
     rollShowP: typeof r.rollShowP === 'boolean' ? r.rollShowP : def.rollShowP,
     rollShowF: typeof r.rollShowF === 'boolean' ? r.rollShowF : def.rollShowF,

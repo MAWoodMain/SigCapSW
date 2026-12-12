@@ -14,6 +14,7 @@ import {
   MainsFreqTracker,
 } from './lib/dsp';
 import { RollWaveRing, RollWaveSnapshot } from './lib/rollRing';
+import { TrendAggregator } from './lib/trend';
 import {
   DEFAULT_CAPTURE_OPTS,
   DEFAULT_LIVE_INTERVAL_MS,
@@ -44,7 +45,7 @@ import {
 } from './lib/types';
 
 const ROLL_MAX_AGE_MS = 5.5 * 60 * 1000;
-const ROLL_MAX_POINTS = 4000;
+const ROLL_MAX_POINTS = 18000;
 
 const LS_THEME = 'sigcap.theme';
 const LS_CONTRAST = 'sigcap.contrast';
@@ -103,6 +104,7 @@ export const App: React.FC = () => {
   const [streamGapEvents, setStreamGapEvents] = useState<number>(0);
   const [mainsFreq, setMainsFreq] = useState<MainsFreqSnapshot | null>(null);
   const mainsFreqTrackerRef = useRef<MainsFreqTracker>(new MainsFreqTracker(1.0));
+  const trendAggRef = useRef<TrendAggregator>(new TrendAggregator());
   const streamDropsRef = useRef<number>(0);
   const recentPktTimesRef = useRef<number[]>([]);
   const lastCapLogMsRef = useRef<number>(0);
@@ -131,6 +133,8 @@ export const App: React.FC = () => {
     rollSubMode: initialPrefs.rollSubMode,
     rollWindowSec: initialPrefs.rollWindowSec,
     rollWaveWindowMs: initialPrefs.rollWaveWindowMs,
+    trendIntervalMs: initialPrefs.trendIntervalMs,
+    trendCycleLock: initialPrefs.trendCycleLock,
     fftLog: initialPrefs.fftLog,
     fftScope: initialPrefs.fftScope,
   }));
@@ -138,6 +142,10 @@ export const App: React.FC = () => {
     setGraphPrefs((prev) => ({ ...prev, ...patch }));
   }, []);
   const [waveZoom, setWaveZoom] = useState<{ start: number; end: number }>({ start: 0, end: 1 });
+
+  useEffect(() => {
+    trendAggRef.current.configure(graphPrefs.trendIntervalMs, graphPrefs.trendCycleLock);
+  }, [graphPrefs.trendIntervalMs, graphPrefs.trendCycleLock]);
 
   const [acCoupling, setAcCoupling] = useState(initialPrefs.acCoupling);
   const [adcMillivolts, setAdcMillivolts] = useState(initialPrefs.adcMillivolts);
@@ -206,6 +214,8 @@ export const App: React.FC = () => {
       rollSubMode: graphPrefs.rollSubMode,
       rollWindowSec: graphPrefs.rollWindowSec,
       rollWaveWindowMs: graphPrefs.rollWaveWindowMs,
+      trendIntervalMs: graphPrefs.trendIntervalMs,
+      trendCycleLock: graphPrefs.trendCycleLock,
       rollShowFft: graphPrefs.rollShowFft,
       rollShowP: graphPrefs.rollShowP,
       rollShowF: graphPrefs.rollShowF,
@@ -305,6 +315,7 @@ export const App: React.FC = () => {
     setStreamGapEvents(0);
     setMainsFreq(null);
     mainsFreqTrackerRef.current.reset(true);
+    trendAggRef.current.reset();
     streamDropsRef.current = 0;
     recentPktTimesRef.current = [];
   }, [addLog]);
@@ -363,29 +374,42 @@ export const App: React.FC = () => {
       setMainsFreq(freqSnap);
 
       const now = ds.timestampMs || Date.now();
-      const pt: RollPoint = {
-        tMs: now,
-        vRms: ds.metrics.vRms,
-        iRms: ds.metrics.iRms,
-        realPowerW: ds.metrics.realPowerW,
-        apparentPowerVa: ds.metrics.apparentPowerVa,
-        powerFactor: ds.metrics.powerFactor,
-        vAdcMeanMv: ds.metrics.vAdcMeanMv,
-        iAdcMeanMv: ds.metrics.iAdcMeanMv,
-        vAdcNoiseUv: ds.metrics.vAdcNoiseUv,
-        iAdcNoiseUv: ds.metrics.iAdcNoiseUv,
-        estFreqHz: freqSnap.freqHz ?? ds.metrics.estFreqHz,
-        transferMs: ds.transferMs,
-        droppedSamples: dropped,
-      };
-      setRollHistory((prev) => {
-        const cutoff = now - ROLL_MAX_AGE_MS;
-        let drop = 0;
-        while (drop < prev.length && prev[drop].tMs < cutoff) drop++;
-        const base = drop > 0 ? prev.slice(drop) : prev;
-        const next = [...base, pt];
-        return next.length > ROLL_MAX_POINTS ? next.slice(next.length - ROLL_MAX_POINTS) : next;
-      });
+      const newPoints: RollPoint[] = isContinuous
+        ? trendAggRef.current.pushChunk(
+            ds,
+            rawDs.vVolts,
+            rawDs.metrics.vAcRms,
+            freqSnap.freqHz ?? ds.metrics.estFreqHz,
+          )
+        : [
+            {
+              tMs: now,
+              vRms: ds.metrics.vRms,
+              iRms: ds.metrics.iRms,
+              realPowerW: ds.metrics.realPowerW,
+              apparentPowerVa: ds.metrics.apparentPowerVa,
+              powerFactor: ds.metrics.powerFactor,
+              vAdcMeanMv: ds.metrics.vAdcMeanMv,
+              iAdcMeanMv: ds.metrics.iAdcMeanMv,
+              vAdcNoiseUv: ds.metrics.vAdcNoiseUv,
+              iAdcNoiseUv: ds.metrics.iAdcNoiseUv,
+              estFreqHz: freqSnap.freqHz ?? ds.metrics.estFreqHz,
+              transferMs: ds.transferMs,
+              droppedSamples: dropped,
+              cycleLocked: false,
+            },
+          ];
+      if (newPoints.length > 0) {
+        const lastT = newPoints[newPoints.length - 1].tMs;
+        setRollHistory((prev) => {
+          const cutoff = lastT - ROLL_MAX_AGE_MS;
+          let drop = 0;
+          while (drop < prev.length && prev[drop].tMs < cutoff) drop++;
+          const base = drop > 0 ? prev.slice(drop) : prev;
+          const next = [...base, ...newPoints];
+          return next.length > ROLL_MAX_POINTS ? next.slice(next.length - ROLL_MAX_POINTS) : next;
+        });
+      }
       // Store untouched RAW samples in RollWaveRing so FLT can be toggled/tweaked retroactively!
       setRollWave(rollWaveRingRef.current.append(rawDs));
 
@@ -557,6 +581,7 @@ export const App: React.FC = () => {
 
       streamDropsRef.current = 0;
       mainsFreqTrackerRef.current.reset(true);
+      trendAggRef.current.reset();
       setStreamTotalDrops(0);
       setStreamGapEvents(0);
       setStreamGapless(true);
@@ -701,6 +726,7 @@ export const App: React.FC = () => {
     setStreamTotalDrops(0);
     setStreamGapEvents(0);
     mainsFreqTrackerRef.current.reset(true);
+    trendAggRef.current.reset();
     streamDropsRef.current = 0;
     recentPktTimesRef.current = [];
   }, []);
@@ -719,6 +745,8 @@ export const App: React.FC = () => {
       rollSubMode: DEFAULT_WORKBENCH_PREFS.rollSubMode,
       rollWindowSec: DEFAULT_WORKBENCH_PREFS.rollWindowSec,
       rollWaveWindowMs: DEFAULT_WORKBENCH_PREFS.rollWaveWindowMs,
+      trendIntervalMs: DEFAULT_WORKBENCH_PREFS.trendIntervalMs,
+      trendCycleLock: DEFAULT_WORKBENCH_PREFS.trendCycleLock,
       fftLog: DEFAULT_WORKBENCH_PREFS.fftLog,
       fftScope: DEFAULT_WORKBENCH_PREFS.fftScope,
     });
