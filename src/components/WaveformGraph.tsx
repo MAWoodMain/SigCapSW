@@ -196,6 +196,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
 
   const [rollClockMs, setRollClockMs] = useState<number>(() => Date.now());
   const [fftZoom, setFftZoom] = useState<{ start: number; end: number }>({ start: 0, end: 1 });
+  const [recOvZoom, setRecOvZoom] = useState<{ start: number; end: number }>({ start: 0, end: 1 });
   const [hover, setHover] = useState<{ xFrac: number; yFrac: number } | null>(null);
   const [dragSel, setDragSel] = useState<{ target: 'overview' | 'wave' | 'fft'; x0Frac: number; x1Frac: number } | null>(null);
   const [isPanning, setIsPanning] = useState(false);
@@ -248,6 +249,12 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       setZoom({ start: 0, end: 1 });
     }
   }, [dataset?.header.sampleCount]);
+
+  useEffect(() => {
+    if (!recWave || recWave.length === 0) {
+      setRecOvZoom({ start: 0, end: 1 });
+    }
+  }, [recWave?.length]);
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -1679,8 +1686,33 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         return `${(sec * 1000).toFixed(1)}ms`;
       };
 
-      // 1) TOP PANE: FULL-DURATION OVERVIEW TREND
-      const ovPts = recHistory;
+      // 1) TOP PANE: OVERVIEW TREND (supports scroll-wheel zoom, MMB/Shift pan, and left-drag to jump raw wave)
+      const ovS = recOvZoom.start;
+      const ovE = recOvZoom.end;
+      const ovSpanFrac = Math.max(1e-6, ovE - ovS);
+      const ovT0Ms = tOriginMs + ovS * totalSpanMs;
+      const ovT1Ms = tOriginMs + ovE * totalSpanMs;
+      const ovSpanMs = Math.max(1, ovT1Ms - ovT0Ms);
+      const ovStartSec = ovS * totalDurSec;
+      const ovEndSec = ovE * totalDurSec;
+      const ovDurSec = Math.max(1e-6, ovEndSec - ovStartSec);
+      const isOvZoomed = ovS > 1e-4 || ovE < 1 - 1e-4;
+
+      let ovFirstIdx = 0;
+      for (let i = recHistory.length - 1; i >= 0; i--) {
+        if (recHistory[i].tMs < ovT0Ms) {
+          ovFirstIdx = i;
+          break;
+        }
+        ovFirstIdx = i;
+      }
+      let ovLastIdx = recHistory.length - 1;
+      for (let i = ovFirstIdx; i < recHistory.length; i++) {
+        ovLastIdx = i;
+        if (recHistory[i].tMs > ovT1Ms) break;
+      }
+      const ovPts = recHistory.length > 0 ? recHistory.slice(ovFirstIdx, ovLastIdx + 1) : [];
+
       const getOvV = (p: RollPoint) => (adcMillivolts ? p.vAdcMeanMv : p.vRms);
       const getOvI = (p: RollPoint) => (adcMillivolts ? p.iAdcMeanMv : p.iRms);
       const getOvP = (p: RollPoint) => p.realPowerW;
@@ -1689,6 +1721,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       let ovIMin = Infinity, ovIMax = -Infinity;
       let ovPMin = Infinity, ovPMax = -Infinity;
       for (const p of ovPts) {
+        if ((p.tMs < ovT0Ms || p.tMs > ovT1Ms) && ovPts.length > 2) continue;
         const vv = getOvV(p), ii = getOvI(p), pp = getOvP(p);
         if (vv < ovVMin) ovVMin = vv;
         if (vv > ovVMax) ovVMax = vv;
@@ -1696,6 +1729,17 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         if (ii > ovIMax) ovIMax = ii;
         if (pp < ovPMin) ovPMin = pp;
         if (pp > ovPMax) ovPMax = pp;
+      }
+      if (!Number.isFinite(ovVMin)) {
+        for (const p of ovPts) {
+          const vv = getOvV(p), ii = getOvI(p), pp = getOvP(p);
+          if (vv < ovVMin) ovVMin = vv;
+          if (vv > ovVMax) ovVMax = vv;
+          if (ii < ovIMin) ovIMin = ii;
+          if (ii > ovIMax) ovIMax = ii;
+          if (pp < ovPMin) ovPMin = pp;
+          if (pp > ovPMax) ovPMax = pp;
+        }
       }
       if (!Number.isFinite(ovVMin)) { ovVMin = 0; ovVMax = 1; }
       if (!Number.isFinite(ovIMin)) { ovIMin = 0; ovIMax = 1; }
@@ -1706,14 +1750,25 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       const ovPAxis = computeNiceYAxis(ovPMin, ovPMax, 'zero', { forcedDivCount: ovVAxis.divCount, minHalfSpan: 0.5 });
 
       const ovXItems: Array<{ frac: number; label: string }> = [];
-      const ovDivs = 6;
-      for (let i = 0; i <= ovDivs; i++) {
-        const f = i / ovDivs;
-        ovXItems.push({ frac: f, label: fmtElapsed(f * totalDurSec) });
+      if (ovDurSec < 60) {
+        const useSec = ovDurSec >= 0.9;
+        const sc = useSec ? 1 : 1e3;
+        const unit = useSec ? 's' : 'ms';
+        const xt = computeNiceXTicks(ovStartSec * sc, ovEndSec * sc, 5);
+        const sp = Math.max(1e-9, (ovEndSec - ovStartSec) * sc);
+        for (const v of xt.ticks) {
+          ovXItems.push({ frac: (v - ovStartSec * sc) / sp, label: formatAxisTick(v, xt.step, unit) });
+        }
+      } else {
+        const ovDivs = 6;
+        for (let i = 0; i <= ovDivs; i++) {
+          const f = i / ovDivs;
+          ovXItems.push({ frac: f, label: fmtElapsed(ovStartSec + f * ovDurSec) });
+        }
       }
       drawNiceGrid(ovTop, ovH, ovVAxis.divCount, ovXItems.map((x) => x.frac));
 
-      const xOfOvT = (tMs: number) => padL + Math.max(0, Math.min(1, (tMs - tOriginMs) / totalSpanMs)) * pw;
+      const xOfOvT = (tMs: number) => padL + ((tMs - ovT0Ms) / ovSpanMs) * pw;
       const yOfOv = (val: number, ax: AxisScale) => ovTop + ovH * (1 - (val - ax.min) / (ax.max - ax.min));
 
       ctx.save();
@@ -1742,17 +1797,21 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       if (showV) drawOvLine(getOvV, ovVAxis, colV, 1.6);
       if (showI) drawOvLine(getOvI, ovIAxis, colI, 1.6);
 
-      // Highlight current raw-waveform viewport bracket on the full overview timeline
-      const brX0 = padL + recZoom.start * pw;
-      const brX1 = padL + recZoom.end * pw;
-      const brW = Math.max(3, brX1 - brX0);
-      ctx.fillStyle = colV;
-      ctx.globalAlpha = 0.14;
-      ctx.fillRect(brX0, ovTop, brW, ovH);
-      ctx.globalAlpha = 0.85;
-      ctx.strokeStyle = colV;
-      ctx.lineWidth = 1.4;
-      ctx.strokeRect(brX0, ovTop + 0.5, brW, ovH - 1);
+      // Highlight current raw-waveform viewport bracket on the overview timeline
+      const brFrac0 = (recZoom.start - ovS) / ovSpanFrac;
+      const brFrac1 = (recZoom.end - ovS) / ovSpanFrac;
+      if (brFrac1 >= 0 && brFrac0 <= 1) {
+        const brX0 = padL + brFrac0 * pw;
+        const brX1 = padL + brFrac1 * pw;
+        const brW = Math.max(3, brX1 - brX0);
+        ctx.fillStyle = colV;
+        ctx.globalAlpha = 0.14;
+        ctx.fillRect(brX0, ovTop, brW, ovH);
+        ctx.globalAlpha = 0.85;
+        ctx.strokeStyle = colV;
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(brX0, ovTop + 0.5, brW, ovH - 1);
+      }
       ctx.restore();
 
       drawYAxisLabels(ovTop, ovH, ovVAxis, 'left', vUnit, showV ? colV : textMuted);
@@ -1764,7 +1823,9 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
       ctx.fillText(
-        `OVERVIEW TREND · ${formatDurationSec(totalDurSec)} (${ovPts.length.toLocaleString()} pts) · Drag to jump raw waveform`,
+        isOvZoomed
+          ? `OVERVIEW TREND · ${fmtElapsed(ovStartSec)} → ${fmtElapsed(ovEndSec)} (Δ ${formatDurationSec(ovDurSec)}) · Wheel zoom · MMB pan · Drag to jump raw`
+          : `OVERVIEW TREND · ${formatDurationSec(totalDurSec)} (${recHistory.length.toLocaleString()} pts) · Wheel zoom · MMB pan · Drag to jump raw`,
         padL + 6,
         ovTop + 4,
       );
@@ -1992,10 +2053,10 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       if (dragSel && dragSel.target === 'overview') {
         const lo = Math.min(dragSel.x0Frac, dragSel.x1Frac);
         const hi = Math.max(dragSel.x0Frac, dragSel.x1Frac);
-        const dtSec = Math.max(0, (hi - lo) * totalDurSec);
+        const dtSec = Math.max(0, (hi - lo) * ovDurSec);
         const spanLbl = formatSpanSec(dtSec);
         drawDragSelection(ovTop, ovH, dragSel.x0Frac, dragSel.x1Frac, spanLbl);
-        recCursor = `Jump Raw Wave: ${fmtElapsed(lo * totalDurSec)} → ${fmtElapsed(hi * totalDurSec)} (Δ ${spanLbl}) · Release to inspect · Esc to cancel`;
+        recCursor = `Jump Raw Wave: ${fmtElapsed(ovStartSec + lo * ovDurSec)} → ${fmtElapsed(ovStartSec + hi * ovDurSec)} (Δ ${spanLbl}) · Release to inspect · Esc to cancel`;
       } else if (dragSel && dragSel.target === 'wave') {
         const lo = Math.min(dragSel.x0Frac, dragSel.x1Frac);
         const hi = Math.max(dragSel.x0Frac, dragSel.x1Frac);
@@ -2008,14 +2069,14 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         const hx = Math.max(padL, Math.min(W - padR, hover.xFrac * W));
         const frac = (hx - padL) / pw;
         if (hy >= ovTop && hy <= ovTop + ovH && ovPts.length > 0) {
-          const targetT = tOriginMs + frac * totalSpanMs;
+          const targetT = ovT0Ms + frac * ovSpanMs;
           let best = ovPts[0];
           let bestD = Math.abs(best.tMs - targetT);
           for (let k = 1; k < ovPts.length; k++) {
             const d = Math.abs(ovPts[k].tMs - targetT);
             if (d < bestD) { best = ovPts[k]; bestD = d; }
           }
-          const bx = xOfOvT(best.tMs);
+          const bx = Math.max(padL, Math.min(W - padR, xOfOvT(best.tMs)));
           ctx.save();
           ctx.strokeStyle = textPrim;
           ctx.globalAlpha = 0.45;
@@ -2279,6 +2340,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     recHistory,
     recWave,
     recZoom,
+    recOvZoom,
     recShowFft,
     rollSubMode,
     rollWindowSec,
@@ -2332,6 +2394,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     viewMode === 'roll' && rollSubMode === 'trend'
       ? Math.max(0.002, 0.2 / Math.max(1, rollWindowSec))
       : Math.max(1e-8, 24 / Math.max(64, activeWaveSamples));
+  const ovMinSpan = Math.max(1e-4, 0.5 / Math.max(1, recWave?.durationSec ?? 10));
   const fftMinSpan = Math.max(0.002, 16 / Math.max(64, fftV?.freqsHz.length ?? 4096));
 
   const resolveDragTarget = (clientY: number, rect: DOMRect): 'overview' | 'wave' | 'fft' => {
@@ -2408,6 +2471,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       if (en > 1) { s -= en - 1; en = 1; }
       const next = { start: Math.max(0, s), end: Math.min(1, en) };
       if (d.target === 'fft') setFftZoom(next);
+      else if (d.target === 'overview') setRecOvZoom(next);
       else setActiveWaveZoom(next);
     } else {
       const curFrac = clientXToPlotFrac(clientX, rect);
@@ -2449,9 +2513,16 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     const frac = clientXToPlotFrac(e.clientX, rect);
     const factor = e.deltaY < 0 ? 0.68 : 1.45;
     const target = resolveDragTarget(e.clientY, rect);
-    if (!canZoomTarget(target) || target === 'overview') return;
-    const minSpan = target === 'fft' ? fftMinSpan : waveMinSpan;
-    const setter = target === 'fft' ? setFftZoom : viewMode === 'rec' ? onChangeRecZoom : setZoom;
+    if (!canZoomTarget(target)) return;
+    const minSpan = target === 'fft' ? fftMinSpan : target === 'overview' ? ovMinSpan : waveMinSpan;
+    const setter =
+      target === 'fft'
+        ? setFftZoom
+        : target === 'overview'
+          ? setRecOvZoom
+          : viewMode === 'rec'
+            ? onChangeRecZoom
+            : setZoom;
     setter((z) => {
       const span = z.end - z.start;
       const nextSpan = Math.max(minSpan, Math.min(1, span * factor));
@@ -2470,8 +2541,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     const target = resolveDragTarget(e.clientY, rect);
     if (!canZoomTarget(target)) return;
     e.preventDefault();
-    const mode: 'select' | 'pan' =
-      target === 'overview' ? 'select' : e.button === 1 || e.shiftKey ? 'pan' : 'select';
+    const mode: 'select' | 'pan' = e.button === 1 || e.shiftKey ? 'pan' : 'select';
     const frac = clientXToPlotFrac(e.clientX, rect);
     dragRef.current = {
       mode,
@@ -2482,7 +2552,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       movedPx: 0,
       startZoom:
         target === 'overview'
-          ? { start: 0, end: 1 }
+          ? recOvZoom
           : target === 'fft'
             ? fftZoom
             : viewMode === 'rec'
@@ -2524,8 +2594,12 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   };
 
   const resetAllZoom = () => {
-    if (viewMode === 'rec') onChangeRecZoom({ start: 0, end: 1 });
-    else setZoom({ start: 0, end: 1 });
+    if (viewMode === 'rec') {
+      onChangeRecZoom({ start: 0, end: 1 });
+      setRecOvZoom({ start: 0, end: 1 });
+    } else {
+      setZoom({ start: 0, end: 1 });
+    }
     setFftZoom({ start: 0, end: 1 });
   };
 
