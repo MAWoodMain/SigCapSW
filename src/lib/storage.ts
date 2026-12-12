@@ -28,6 +28,7 @@ export interface WorkbenchPrefs {
   showP: boolean;
   fftLog: boolean;
   fftScope: StoredFftScope;
+  absTimeAxis: boolean;
   acCoupling: boolean;
   adcMillivolts: boolean;
   yScaleModeWave: YScaleMode;
@@ -69,6 +70,7 @@ export const DEFAULT_WORKBENCH_PREFS: WorkbenchPrefs = {
   showP: false,
   fftLog: true,
   fftScope: 'viewport',
+  absTimeAxis: false,
   acCoupling: false,
   adcMillivolts: false,
   yScaleModeWave: 'sym',
@@ -191,6 +193,7 @@ export function sanitizePrefs(raw: unknown): WorkbenchPrefs {
     fftScope: VALID_FFT_SCOPES.includes(r.fftScope as StoredFftScope)
       ? (r.fftScope as StoredFftScope)
       : def.fftScope,
+    absTimeAxis: typeof r.absTimeAxis === 'boolean' ? r.absTimeAxis : def.absTimeAxis,
     acCoupling: typeof r.acCoupling === 'boolean' ? r.acCoupling : def.acCoupling,
     adcMillivolts: typeof r.adcMillivolts === 'boolean' ? r.adcMillivolts : def.adcMillivolts,
     yScaleModeWave: VALID_YMODES.includes(r.yScaleModeWave as YScaleMode)

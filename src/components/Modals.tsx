@@ -5,6 +5,7 @@ import {
   buildExportChunks,
   DEFAULT_TREND_FIELDS,
   DEFAULT_WAVE_FIELDS,
+  ExportAbsTimeFormat,
   ExportConfig,
   ExportDataBundle,
   ExportDelimiter,
@@ -1959,6 +1960,7 @@ const ExportModal: React.FC<{
     delimiter: ',',
     lineEnding: '\n',
     timeUnit: 'ms',
+    absTimeFormat: 'iso_utc',
     precision: 'standard',
     includeMetadata: true,
     includeHeaderRow: true,
@@ -2000,6 +2002,7 @@ const ExportModal: React.FC<{
     if (preset === 'basic') {
       next.index = true;
       next.time = true;
+      next.abs_time = true;
       next.v_volts = true;
       next.i_amps = true;
       next.power_w = true;
@@ -2249,7 +2252,7 @@ const ExportModal: React.FC<{
         {/* Formatting Options */}
         <div className="sub-card">
           <h3>Formatting Options</h3>
-          <div className="form-grid" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
+          <div className="form-grid" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }}>
             <div className="field">
               <label>Delimiter</label>
               <select
@@ -2265,7 +2268,7 @@ const ExportModal: React.FC<{
 
             {!trendMode ? (
               <div className="field">
-                <label>Time Column Unit</label>
+                <label>Rel. Time Unit</label>
                 <select
                   className="select"
                   value={cfg.timeUnit}
@@ -2275,7 +2278,6 @@ const ExportModal: React.FC<{
                   <option value="s">Seconds (s)</option>
                   <option value="ms">Milliseconds (ms)</option>
                   <option value="us">Microseconds (µs)</option>
-                  <option value="iso">ISO 8601 UTC</option>
                 </select>
               </div>
             ) : (
@@ -2286,22 +2288,37 @@ const ExportModal: React.FC<{
                   value={cfg.lineEnding}
                   onChange={(e) => patch({ lineEnding: e.target.value as ExportLineEnding })}
                 >
-                  <option value={'\n'}>LF (\n · Unix/macOS)</option>
-                  <option value={'\r\n'}>CRLF (\r\n · Windows/Excel)</option>
+                  <option value={'\n'}>LF (\n)</option>
+                  <option value={'\r\n'}>CRLF (\r\n)</option>
                 </select>
               </div>
             )}
 
             <div className="field">
-              <label>Numeric Precision</label>
+              <label>Absolute Time</label>
+              <select
+                className="select"
+                value={cfg.absTimeFormat}
+                disabled={trendMode ? !cfg.trendFields.timestamp_iso : !cfg.waveFields.abs_time}
+                onChange={(e) => patch({ absTimeFormat: e.target.value as ExportAbsTimeFormat })}
+              >
+                <option value="iso_utc">ISO 8601 UTC</option>
+                <option value="iso_local">Local ISO</option>
+                <option value="epoch_s">Unix Epoch (s)</option>
+                <option value="epoch_ms">Unix Epoch (ms)</option>
+              </select>
+            </div>
+
+            <div className="field">
+              <label>Precision</label>
               <select
                 className="select"
                 value={cfg.precision}
                 onChange={(e) => patch({ precision: e.target.value as ExportPrecision })}
               >
-                <option value="compact">Compact (2–4 dec)</option>
-                <option value="standard">Standard (4–6 dec)</option>
-                <option value="high">High (6–8 dec)</option>
+                <option value="compact">Compact (2–4)</option>
+                <option value="standard">Standard (4–6)</option>
+                <option value="high">High (6–8)</option>
               </select>
             </div>
           </div>

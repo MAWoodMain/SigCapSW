@@ -153,6 +153,7 @@ export const App: React.FC = () => {
     recShowFft: initialPrefs.recShowFft,
     fftLog: initialPrefs.fftLog,
     fftScope: initialPrefs.fftScope,
+    absTimeAxis: initialPrefs.absTimeAxis,
   }));
   const patchGraphPrefs = useCallback((patch: Partial<GraphDisplayPrefs>) => {
     setGraphPrefs((prev) => ({ ...prev, ...patch }));
@@ -250,6 +251,7 @@ export const App: React.FC = () => {
       showP: graphPrefs.showP,
       fftLog: graphPrefs.fftLog,
       fftScope: graphPrefs.fftScope,
+      absTimeAxis: graphPrefs.absTimeAxis,
       acCoupling,
       adcMillivolts,
       yScaleModeWave,
@@ -879,6 +881,7 @@ export const App: React.FC = () => {
       recShowFft: DEFAULT_WORKBENCH_PREFS.recShowFft,
       fftLog: DEFAULT_WORKBENCH_PREFS.fftLog,
       fftScope: DEFAULT_WORKBENCH_PREFS.fftScope,
+      absTimeAxis: DEFAULT_WORKBENCH_PREFS.absTimeAxis,
     });
     setAcCoupling(DEFAULT_WORKBENCH_PREFS.acCoupling);
     setAdcMillivolts(DEFAULT_WORKBENCH_PREFS.adcMillivolts);

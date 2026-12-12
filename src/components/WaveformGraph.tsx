@@ -46,6 +46,7 @@ export interface GraphDisplayPrefs {
   recShowFft: boolean;
   fftLog: boolean;
   fftScope: StoredFftScope;
+  absTimeAxis: boolean;
 }
 
 interface WaveformGraphProps {
@@ -174,6 +175,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     recShowFft,
     fftLog,
     fftScope,
+    absTimeAxis,
   } = graphPrefs;
   const setShowV = (fn: (v: boolean) => boolean) => onPatchGraphPrefs({ showV: fn(showV) });
   const setShowI = (fn: (v: boolean) => boolean) => onPatchGraphPrefs({ showI: fn(showI) });
@@ -193,6 +195,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   const setRecShowFft = (fn: (v: boolean) => boolean) => onPatchGraphPrefs({ recShowFft: fn(recShowFft) });
   const setFftLog = (fn: (v: boolean) => boolean) => onPatchGraphPrefs({ fftLog: fn(fftLog) });
   const setFftScope = (v: StoredFftScope) => onPatchGraphPrefs({ fftScope: v });
+  const setAbsTimeAxis = (fn: (v: boolean) => boolean) => onPatchGraphPrefs({ absTimeAxis: fn(absTimeAxis) });
 
   const [rollClockMs, setRollClockMs] = useState<number>(() => Date.now());
   const [fftZoom, setFftZoom] = useState<{ start: number; end: number }>({ start: 0, end: 1 });
@@ -321,12 +324,13 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     if (viewMode === 'roll' || viewMode === 'rec') {
       const activeSnap = viewMode === 'rec' ? recWave : rollWave;
       const showFftNow = viewMode === 'rec' ? recShowFft : rollShowFft;
+      const nonViewLabel = viewMode === 'roll' ? 'TAIL' : 'BUF';
       if (!showFftNow || !activeSnap || activeSnap.length < 16) {
         return {
           fftV: null,
           fftI: null,
           fftFsHz: activeSnap?.sampleRateHz || fsHz,
-          fftSourceLabel: (viewMode === 'rec' || rollSubMode === 'wave') && fftScope === 'viewport' ? 'VIEW' : 'TAIL',
+          fftSourceLabel: (viewMode === 'rec' || rollSubMode === 'wave') && fftScope === 'viewport' ? 'VIEW' : nonViewLabel,
           fftEmptyReason: null,
         };
       }
@@ -363,13 +367,13 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       } else {
         const nFft = largestPow2(ringLen, maxN);
         if (nFft < 16) {
-          return { fftV: null, fftI: null, fftFsHz: rFs, fftSourceLabel: 'TAIL', fftEmptyReason: null };
+          return { fftV: null, fftI: null, fftFsHz: rFs, fftSourceLabel: nonViewLabel, fftEmptyReason: null };
         }
-        startLog = ringLen - nFft;
+        startLog = viewMode === 'roll' || liveRunning ? ringLen - nFft : Math.floor((ringLen - nFft) / 2);
         count = nFft;
       }
 
-      const sourceLabel = useViewport ? 'VIEW' : 'TAIL';
+      const sourceLabel = useViewport ? 'VIEW' : nonViewLabel;
       const sliceKey = `${viewMode}|${sourceLabel}|${startLog}|${count}`;
       const cache = rollFftCacheRef.current;
       const now = performance.now();
@@ -683,6 +687,23 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       if (dtSec >= 1) return `${dtSec.toFixed(3)} s`;
       if (dtSec >= 1e-3) return `${(dtSec * 1e3).toFixed(2)} ms`;
       return `${(dtSec * 1e6).toFixed(1)} µs`;
+    };
+
+    const formatWallClock = (tMs: number, spanSec: number, includeUs = false): string => {
+      const totalUs = Math.round(tMs * 1000);
+      const wholeMs = Math.floor(totalUs / 1000);
+      const remUs = ((totalUs % 1000) + 1000) % 1000;
+      const d = new Date(wholeMs);
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mm = String(d.getMinutes()).padStart(2, '0');
+      const ss = String(d.getSeconds()).padStart(2, '0');
+      const ms = String(d.getMilliseconds()).padStart(3, '0');
+      if (includeUs && spanSec < 0.05) {
+        return `${hh}:${mm}:${ss}.${ms}${String(remUs).padStart(3, '0')}`;
+      }
+      if (spanSec < 1) return `${hh}:${mm}:${ss}.${ms}`;
+      if (spanSec < 15) return `${hh}:${mm}:${ss}.${ms.slice(0, 1)}`;
+      return `${hh}:${mm}:${ss}`;
     };
 
     const drawDragSelection = (
@@ -1052,7 +1073,13 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         // Clean round rolling X ticks when unzoomed, or nice 1-2-5 ticks when zoomed
         const isZoomedTrend = zoom.start > 1e-4 || zoom.end < 1 - 1e-4;
         const xItems: Array<{ frac: number; label: string }> = [];
-        if (!isZoomedTrend) {
+        if (absTimeAxis) {
+          const xDivs = 5;
+          for (let i = 0; i <= xDivs; i++) {
+            const frac = i / xDivs;
+            xItems.push({ frac, label: formatWallClock(tStart + frac * winMs, winMs / 1000) });
+          }
+        } else if (!isZoomedTrend) {
           const xDivs = rollWindowSec === 10 ? 5 : rollWindowSec === 30 ? 6 : rollWindowSec === 60 ? 6 : 5;
           for (let i = 0; i <= xDivs; i++) {
             const frac = i / xDivs;
@@ -1344,8 +1371,9 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
 
           const ago = Math.max(0, (tNow - best.tMs) / 1000);
           const cycTag = best.cycleLocked && best.cycles ? `${best.cycles} cyc · ` : '';
+          const timeLbl = absTimeAxis ? formatWallClock(best.tMs, winMs / 1000) : `-${ago.toFixed(2)}s`;
           rollCursor =
-            `-${ago.toFixed(2)}s · ${cycTag}V=${getV(best).toFixed(adcMillivolts ? 2 : 1)} ${vUnit} · ` +
+            `${timeLbl} · ${cycTag}V=${getV(best).toFixed(adcMillivolts ? 2 : 1)} ${vUnit} · ` +
             `I=${getI(best).toFixed(adcMillivolts ? 2 : 3)} ${iUnit} · ` +
             `P=${best.realPowerW.toFixed(1)} W · PF=${best.powerFactor.toFixed(2)} · ` +
             `${best.estFreqHz !== null ? `F=${best.estFreqHz.toFixed(3)} Hz · ` : ''}RTT ${best.transferMs.toFixed(0)} ms`;
@@ -1478,15 +1506,23 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
 
       const tLeftAgoMs = -((winLen - 1 - idx0) / wFs) * 1000;
       const tRightAgoMs = -((winLen - 1 - idx1) / wFs) * 1000;
+      const rollWaveLatestMs = rollWave.latestTimeMs || Date.now();
+      const visDurSecWave = Math.max(1e-6, (tRightAgoMs - tLeftAgoMs) * 1e-3);
       const useSec = tRightAgoMs - tLeftAgoMs >= 900;
       const xScale = useSec ? 1e-3 : 1;
       const xUnit = useSec ? 's' : 'ms';
       const xTicks = computeNiceXTicks(tLeftAgoMs * xScale, tRightAgoMs * xScale, 5);
       const xSpan = Math.max(1e-6, (tRightAgoMs - tLeftAgoMs) * xScale);
-      const xItems = xTicks.ticks.map((v) => ({
-        frac: (v - tLeftAgoMs * xScale) / xSpan,
-        label: Math.abs(v) < xTicks.step * 1e-6 ? 'NOW' : formatAxisTick(v, xTicks.step, xUnit),
-      }));
+      const xItems = absTimeAxis
+        ? Array.from({ length: 6 }, (_, i) => {
+            const frac = i / 5;
+            const tMs = rollWaveLatestMs + tLeftAgoMs + frac * (tRightAgoMs - tLeftAgoMs);
+            return { frac, label: formatWallClock(tMs, visDurSecWave) };
+          })
+        : xTicks.ticks.map((v) => ({
+            frac: (v - tLeftAgoMs * xScale) / xSpan,
+            label: Math.abs(v) < xTicks.step * 1e-6 ? 'NOW' : formatAxisTick(v, xTicks.step, xUnit),
+          }));
 
       drawNiceGrid(plotTop, plotH, vAxis.divCount, xItems.map((x) => x.frac));
       drawZeroLine(plotTop, plotH, vAxis);
@@ -1628,7 +1664,11 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         }
 
         const agoMs = ((winLen - 1 - (idx0 + kRel)) / wFs) * 1000;
-        const tStr = agoMs >= 1000 ? `-${(agoMs / 1000).toFixed(4)} s` : `-${agoMs.toFixed(3)} ms`;
+        const tStr = absTimeAxis
+          ? formatWallClock(rollWaveLatestMs - agoMs, visDurSecWave, true)
+          : agoMs >= 1000
+            ? `-${(agoMs / 1000).toFixed(4)} s`
+            : `-${agoMs.toFixed(3)} ms`;
         const pW = adcMillivolts ? rawPt.vVolts * rawPt.iAmps : vRawVal * iRawVal;
         waveCursor = `${tStr} · V=${vVal.toFixed(2)} ${vUnit} · I=${iVal.toFixed(4)} ${iUnit} · P=${pW.toFixed(2)} W`;
       }
@@ -1750,7 +1790,13 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       const ovPAxis = computeNiceYAxis(ovPMin, ovPMax, 'zero', { forcedDivCount: ovVAxis.divCount, minHalfSpan: 0.5 });
 
       const ovXItems: Array<{ frac: number; label: string }> = [];
-      if (ovDurSec < 60) {
+      if (absTimeAxis) {
+        const ovDivs = 5;
+        for (let i = 0; i <= ovDivs; i++) {
+          const f = i / ovDivs;
+          ovXItems.push({ frac: f, label: formatWallClock(ovT0Ms + f * ovSpanMs, ovDurSec) });
+        }
+      } else if (ovDurSec < 60) {
         const useSec = ovDurSec >= 0.9;
         const sc = useSec ? 1 : 1e3;
         const unit = useSec ? 's' : 'ms';
@@ -1933,7 +1979,12 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       const t1S = idx1 / wFs;
       const durS = Math.max(1e-9, t1S - t0S);
       const xItems: Array<{ frac: number; label: string }> = [];
-      if (durS >= 60) {
+      if (absTimeAxis) {
+        for (let i = 0; i <= 5; i++) {
+          const f = i / 5;
+          xItems.push({ frac: f, label: formatWallClock(tOriginMs + (t0S + f * durS) * 1000, durS) });
+        }
+      } else if (durS >= 60) {
         for (let i = 0; i <= 6; i++) {
           const f = i / 6;
           xItems.push({ frac: f, label: fmtElapsed(t0S + f * durS) });
@@ -2087,7 +2138,8 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
           ctx.stroke();
           ctx.restore();
           const elSec = Math.max(0, (best.tMs - tOriginMs) / 1000);
-          recCursor = `Overview @ ${fmtElapsed(elSec)} · V=${getOvV(best).toFixed(1)} ${vUnit} · I=${getOvI(best).toFixed(3)} ${iUnit} · P=${best.realPowerW.toFixed(2)} W · PF=${best.powerFactor.toFixed(2)}`;
+          const ovTimeStr = absTimeAxis ? formatWallClock(best.tMs, ovDurSec) : fmtElapsed(elSec);
+          recCursor = `Overview @ ${ovTimeStr} · V=${getOvV(best).toFixed(1)} ${vUnit} · I=${getOvI(best).toFixed(3)} ${iUnit} · P=${best.realPowerW.toFixed(2)} W · PF=${best.powerFactor.toFixed(2)}`;
         } else if (hy >= waveTop && hy <= waveTop + waveH) {
           const kRel = Math.max(0, Math.min(visCount - 1, Math.round(frac * (visCount - 1))));
           const rawPt = ring.getSampleAt(idx0 + kRel, adcMillivolts);
@@ -2119,8 +2171,11 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
             ctx.fill();
           }
           const tSampleS = (idx0 + kRel) / wFs;
+          const rawTimeStr = absTimeAxis
+            ? formatWallClock(tOriginMs + tSampleS * 1000, durS, true)
+            : fmtElapsed(tSampleS);
           const pW = adcMillivolts ? rawPt.vVolts * rawPt.iAmps : vRawVal * iRawVal;
-          recCursor = `Raw @ ${fmtElapsed(tSampleS)} (#${(idx0 + kRel).toLocaleString()}) · V=${vVal.toFixed(2)} ${vUnit} · I=${iVal.toFixed(4)} ${iUnit} · P=${pW.toFixed(2)} W`;
+          recCursor = `Raw @ ${rawTimeStr} (#${(idx0 + kRel).toLocaleString()}) · V=${vVal.toFixed(2)} ${vUnit} · I=${iVal.toFixed(4)} ${iUnit} · P=${pW.toFixed(2)} W`;
         }
       }
 
@@ -2173,18 +2228,24 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       });
       lastYBoundsRef.current = { vMin: vAxis.min, vMax: vAxis.max, iMin: iAxis.min, iMax: iAxis.max };
 
-      // Clean 1-2-5 time X-axis ticks (ms or µs)
+      // Clean 1-2-5 time X-axis ticks (ms / µs) or absolute wall-clock timestamps
       const t0S = idx0 / fsHz;
       const t1S = idx1 / fsHz;
       const durS = Math.max(1e-9, t1S - t0S);
+      const capStartMs = (dataset.timestampMs || Date.now()) - (n / fsHz) * 1000;
       const useMs = durS >= 0.002;
       const tScale = useMs ? 1e3 : 1e6;
       const tUnit = useMs ? 'ms' : 'µs';
       const xTicks = computeNiceXTicks(t0S * tScale, t1S * tScale, 5);
-      const xItems = xTicks.ticks.map((v) => ({
-        frac: (v - t0S * tScale) / Math.max(1e-9, (t1S - t0S) * tScale),
-        label: formatAxisTick(v, xTicks.step, tUnit),
-      }));
+      const xItems = absTimeAxis
+        ? Array.from({ length: 6 }, (_, i) => {
+            const frac = i / 5;
+            return { frac, label: formatWallClock(capStartMs + (t0S + frac * durS) * 1000, durS) };
+          })
+        : xTicks.ticks.map((v) => ({
+            frac: (v - t0S * tScale) / Math.max(1e-9, (t1S - t0S) * tScale),
+            label: formatAxisTick(v, xTicks.step, tUnit),
+          }));
 
       drawNiceGrid(timeTop, timeH, vAxis.divCount, xItems.map((x) => x.frac));
       drawZeroLine(timeTop, timeH, vAxis);
@@ -2311,7 +2372,11 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         }
 
         const tS = k / fsHz;
-        const tStr = useMs ? `${(tS * 1000).toFixed(3)} ms` : `${(tS * 1e6).toFixed(1)} µs`;
+        const tStr = absTimeAxis
+          ? formatWallClock(capStartMs + tS * 1000, durS, true)
+          : useMs
+            ? `${(tS * 1000).toFixed(3)} ms`
+            : `${(tS * 1e6).toFixed(1)} µs`;
         const pW = dataset.vVolts[k] * dataset.iAmps[k];
         nextCursor = `Sample #${k} (${tStr}) · V=${vVal.toFixed(3)} ${vUnit} · I=${iVal.toFixed(4)} ${iUnit} · P=${pW.toFixed(2)} W`;
       }
@@ -2362,6 +2427,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     showI,
     showP,
     fftLog,
+    absTimeAxis,
     zoom,
     fftZoom,
     hover,
@@ -2980,6 +3046,15 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
               {acCoupling ? 'AC' : 'DC'}
             </button>
           )}
+          {viewMode !== 'fft' && (
+            <button
+              className={`btn ${absTimeAxis ? 'btn-active' : ''}`}
+              onClick={() => setAbsTimeAxis((v) => !v)}
+              title="Toggle X-axis between relative time (REL) and absolute wall-clock time (ABS)"
+            >
+              {absTimeAxis ? 'ABS T' : 'REL T'}
+            </button>
+          )}
           <button className={`btn ${adcMillivolts ? 'btn-active' : ''}`} onClick={onToggleAdcMv} title="Toggle engineering units vs raw ADC input mV">
             {adcMillivolts ? 'ADC mV' : 'ENG'}
           </button>
@@ -3015,12 +3090,12 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
                     className={`seg-btn ${fftScope === 'buffer' ? 'active' : ''}`}
                     onClick={() => setFftScope('buffer')}
                     title={
-                      viewMode === 'roll' || viewMode === 'rec'
-                        ? 'Compute FFT over the latest tail of the recorded buffer'
-                        : 'Compute FFT over the full capture buffer'
+                      viewMode === 'roll'
+                        ? 'Compute FFT over the latest tail of the rolling buffer'
+                        : 'Compute FFT over the recorded/captured buffer'
                     }
                   >
-                    {viewMode === 'roll' || viewMode === 'rec' ? 'TAIL' : 'BUF'}
+                    {viewMode === 'roll' ? 'TAIL' : 'BUF'}
                   </button>
                 </div>
               )}

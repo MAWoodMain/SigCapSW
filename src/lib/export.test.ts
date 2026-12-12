@@ -18,6 +18,7 @@ function makeBaseConfig(overrides: Partial<ExportConfig> = {}): ExportConfig {
     delimiter: ',',
     lineEnding: '\n',
     timeUnit: 'ms',
+    absTimeFormat: 'iso_utc',
     precision: 'standard',
     includeMetadata: true,
     includeHeaderRow: true,
@@ -54,6 +55,7 @@ describe('buildExportChunks', () => {
       waveFields: {
         index: false,
         time: true,
+        abs_time: true,
         v_volts: true,
         i_amps: true,
         power_w: false,
@@ -62,19 +64,24 @@ describe('buildExportChunks', () => {
         v_code: true,
         i_code: false,
       },
+      absTimeFormat: 'iso_utc',
     });
 
     const { chunks, rowCount } = buildExportChunks(cfg, bundle);
     const text = chunks.join('');
     const lines = text.trim().split('\r\n');
-    expect(lines[0]).toBe('time_us;v_volts;i_amps;v_code');
+    expect(lines[0]).toBe('time_us;timestamp_iso;v_volts;i_amps;v_code');
     expect(lines.length).toBe(rowCount + 1);
     expect(rowCount).toBeGreaterThan(45);
     expect(rowCount).toBeLessThan(55);
-    // Compact precision: time_us has 1 decimal, v_volts has 2 decimals
+    // Compact precision: time_us has 1 decimal, timestamp_iso has microsecond precision (...123456Z)
     const parts = lines[1].split(';');
-    expect(parts.length).toBe(4);
+    expect(parts.length).toBe(5);
     expect(parts[0]).toBe('0.0');
+    expect(parts[1]).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/);
+    // Second sample at 10 kSPS is strictly +100 µs later
+    const parts2 = lines[2].split(';');
+    expect(parts2[1]).not.toBe(parts[1]);
   });
 
   it('exports raw and filtered slices from Uint16 slab RollWaveRing', () => {
@@ -107,7 +114,7 @@ describe('buildExportChunks', () => {
     expect(rowCount).toBeGreaterThan(95);
     expect(lines[0]).toContain('# SigCap REV A export=rec_wave');
     expect(lines[0]).toContain('signal=filtered(');
-    expect(lines[1]).toBe('index\ttime_s\tv_volts\ti_amps\tpower_w');
+    expect(lines[1]).toBe('index\ttime_s\ttimestamp_iso\tv_volts\ti_amps\tpower_w');
     expect(lines.length).toBe(7); // metadata + header + 5 preview rows
   });
 

@@ -12,13 +12,15 @@ export type ExportSourceId =
 export type ExportScope = 'viewport' | 'buffer';
 export type ExportDelimiter = ',' | ';' | '\t';
 export type ExportLineEnding = '\n' | '\r\n';
-export type ExportTimeUnit = 's' | 'ms' | 'us' | 'iso';
+export type ExportTimeUnit = 's' | 'ms' | 'us';
+export type ExportAbsTimeFormat = 'iso_utc' | 'iso_local' | 'epoch_s' | 'epoch_ms';
 export type ExportPrecision = 'compact' | 'standard' | 'high';
 export type ExportFilterMode = 'raw' | 'filtered';
 
 export type WaveFieldKey =
   | 'index'
   | 'time'
+  | 'abs_time'
   | 'v_volts'
   | 'i_amps'
   | 'power_w'
@@ -51,6 +53,7 @@ export interface ExportConfig {
   delimiter: ExportDelimiter;
   lineEnding: ExportLineEnding;
   timeUnit: ExportTimeUnit;
+  absTimeFormat: ExportAbsTimeFormat;
   precision: ExportPrecision;
   includeMetadata: boolean;
   includeHeaderRow: boolean;
@@ -60,7 +63,8 @@ export interface ExportConfig {
 
 export const WAVE_FIELD_META: Array<{ key: WaveFieldKey; label: string; group: 'time' | 'eng' | 'adc' }> = [
   { key: 'index', label: 'Sample Index', group: 'time' },
-  { key: 'time', label: 'Time / Timestamp', group: 'time' },
+  { key: 'time', label: 'Relative Time', group: 'time' },
+  { key: 'abs_time', label: 'Absolute Time', group: 'time' },
   { key: 'v_volts', label: 'Voltage (V)', group: 'eng' },
   { key: 'i_amps', label: 'Current (A)', group: 'eng' },
   { key: 'power_w', label: 'Inst. Power (W)', group: 'eng' },
@@ -71,7 +75,7 @@ export const WAVE_FIELD_META: Array<{ key: WaveFieldKey; label: string; group: '
 ];
 
 export const TREND_FIELD_META: Array<{ key: TrendFieldKey; label: string }> = [
-  { key: 'timestamp_iso', label: 'Timestamp (ISO)' },
+  { key: 'timestamp_iso', label: 'Absolute Time' },
   { key: 'rel_time_s', label: 'Elapsed Time (s)' },
   { key: 'v_rms', label: 'Voltage RMS (V)' },
   { key: 'i_rms', label: 'Current RMS (A)' },
@@ -91,6 +95,7 @@ export const TREND_FIELD_META: Array<{ key: TrendFieldKey; label: string }> = [
 export const DEFAULT_WAVE_FIELDS: Record<WaveFieldKey, boolean> = {
   index: true,
   time: true,
+  abs_time: true,
   v_volts: true,
   i_amps: true,
   power_w: true,
@@ -153,17 +158,60 @@ export function waveTimeHeader(unit: ExportTimeUnit): string {
     case 's': return 'time_s';
     case 'ms': return 'time_ms';
     case 'us': return 'time_us';
-    case 'iso': return 'timestamp_iso';
   }
 }
 
-function formatWaveTime(sampleIdx: number, fsHz: number, startTimeMs: number, unit: ExportTimeUnit, spec: PrecisionSpec): string {
+export function absTimeHeader(fmt: ExportAbsTimeFormat): string {
+  switch (fmt) {
+    case 'iso_utc': return 'timestamp_iso';
+    case 'iso_local': return 'timestamp_local';
+    case 'epoch_s': return 'epoch_s';
+    case 'epoch_ms': return 'epoch_ms';
+  }
+}
+
+/**
+ * Format an absolute wall-clock timestamp with optional microsecond sub-millisecond precision
+ * (important at 80 kSPS where consecutive samples are 12.5 µs apart).
+ */
+export function formatAbsTime(
+  baseMs: number,
+  offsetSec: number,
+  fmt: ExportAbsTimeFormat,
+  subMs = true,
+): string {
+  const totalUs = Math.round(baseMs * 1000 + offsetSec * 1e6);
+  if (fmt === 'epoch_s') {
+    return (totalUs / 1e6).toFixed(subMs ? 6 : 3);
+  }
+  if (fmt === 'epoch_ms') {
+    return (totalUs / 1e3).toFixed(subMs ? 3 : 0);
+  }
+  const wholeMs = Math.floor(totalUs / 1000);
+  const remUs = ((totalUs % 1000) + 1000) % 1000;
+  const d = new Date(wholeMs);
+  if (fmt === 'iso_utc') {
+    const base = d.toISOString(); // YYYY-MM-DDTHH:mm:ss.sssZ
+    return subMs ? `${base.slice(0, -1)}${String(remUs).padStart(3, '0')}Z` : base;
+  }
+  const yr = d.getFullYear();
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  const dy = String(d.getDate()).padStart(2, '0');
+  const hr = String(d.getHours()).padStart(2, '0');
+  const mn = String(d.getMinutes()).padStart(2, '0');
+  const sc = String(d.getSeconds()).padStart(2, '0');
+  const ms = String(d.getMilliseconds()).padStart(3, '0');
+  return subMs
+    ? `${yr}-${mo}-${dy} ${hr}:${mn}:${sc}.${ms}${String(remUs).padStart(3, '0')}`
+    : `${yr}-${mo}-${dy} ${hr}:${mn}:${sc}.${ms}`;
+}
+
+function formatWaveTime(sampleIdx: number, fsHz: number, unit: ExportTimeUnit, spec: PrecisionSpec): string {
   const sec = sampleIdx / fsHz;
   switch (unit) {
     case 's': return sec.toFixed(spec.tSecDec);
     case 'ms': return (sec * 1e3).toFixed(spec.tMsDec);
     case 'us': return (sec * 1e6).toFixed(spec.tUsDec);
-    case 'iso': return new Date(startTimeMs + sec * 1000).toISOString();
   }
 }
 
@@ -302,7 +350,7 @@ function buildTrendChunks(
   const spec = getPrecisionSpec(cfg.precision);
   const f = cfg.trendFields;
   const cols: string[] = [];
-  if (f.timestamp_iso) cols.push('timestamp_iso');
+  if (f.timestamp_iso) cols.push(absTimeHeader(cfg.absTimeFormat));
   if (f.rel_time_s) cols.push('rel_time_s');
   if (f.v_rms) cols.push('v_rms');
   if (f.i_rms) cols.push('i_rms');
@@ -342,7 +390,7 @@ function buildTrendChunks(
     for (let k = start; k < end; k++) {
       const p = points[k];
       const row: string[] = [];
-      if (f.timestamp_iso) row.push(new Date(p.tMs).toISOString());
+      if (f.timestamp_iso) row.push(formatAbsTime(p.tMs, 0, cfg.absTimeFormat, false));
       if (f.rel_time_s) row.push(((p.tMs - t0) / 1000).toFixed(3));
       if (f.v_rms) row.push(p.vRms.toFixed(spec.vDec));
       if (f.i_rms) row.push(p.iRms.toFixed(spec.iDec));
@@ -374,6 +422,7 @@ function buildWaveHeaderChunks(
   const cols: string[] = [];
   if (f.index) cols.push('index');
   if (f.time) cols.push(waveTimeHeader(cfg.timeUnit));
+  if (f.abs_time) cols.push(absTimeHeader(cfg.absTimeFormat));
   if (f.v_volts) cols.push('v_volts');
   if (f.i_amps) cols.push('i_amps');
   if (f.power_w) cols.push('power_w');
@@ -449,7 +498,8 @@ function buildWaveChunksFromRing(
         const vv = vArr[k];
         const ii = iArr[k];
         if (f.index) row.push(String(startLog + k));
-        if (f.time) row.push(formatWaveTime(k, fs, startTimeMs, cfg.timeUnit, spec));
+        if (f.time) row.push(formatWaveTime(k, fs, cfg.timeUnit, spec));
+        if (f.abs_time) row.push(formatAbsTime(startTimeMs, k / fs, cfg.absTimeFormat, true));
         if (f.v_volts) row.push(vv.toFixed(spec.vDec));
         if (f.i_amps) row.push(ii.toFixed(spec.iDec));
         if (f.power_w) row.push((vv * ii).toFixed(spec.pDec));
@@ -481,7 +531,8 @@ function buildWaveChunksFromRing(
       const ii = (cI - iZ) * iS;
       const row: string[] = [];
       if (f.index) row.push(String(startLog + emitted));
-      if (f.time) row.push(formatWaveTime(emitted, fs, startTimeMs, cfg.timeUnit, spec));
+      if (f.time) row.push(formatWaveTime(emitted, fs, cfg.timeUnit, spec));
+      if (f.abs_time) row.push(formatAbsTime(startTimeMs, emitted / fs, cfg.absTimeFormat, true));
       if (f.v_volts) row.push(vv.toFixed(spec.vDec));
       if (f.i_amps) row.push(ii.toFixed(spec.iDec));
       if (f.power_w) row.push((vv * ii).toFixed(spec.pDec));
@@ -563,7 +614,8 @@ function buildWaveChunksFromDataset(
       const ii = iArr[k];
       const row: string[] = [];
       if (f.index) row.push(String(absIdx));
-      if (f.time) row.push(formatWaveTime(k, fs, startTimeMs, cfg.timeUnit, spec));
+      if (f.time) row.push(formatWaveTime(k, fs, cfg.timeUnit, spec));
+      if (f.abs_time) row.push(formatAbsTime(startTimeMs, k / fs, cfg.absTimeFormat, true));
       if (f.v_volts) row.push(vv.toFixed(spec.vDec));
       if (f.i_amps) row.push(ii.toFixed(spec.iDec));
       if (f.power_w) row.push((vv * ii).toFixed(spec.pDec));
