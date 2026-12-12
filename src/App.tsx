@@ -31,10 +31,10 @@ import {
 
 const ROLL_MAX_AGE_MS = 5.5 * 60 * 1000;
 const ROLL_MAX_POINTS = 4000;
-const ROLL_WAVE_CAP = 8192;
+const ROLL_WAVE_CAP = 16384;
 
 function appendRollWave(prev: RollWaveBuffer | null, ds: CaptureDataset): RollWaveBuffer {
-  const fs = ds.header.achievedRateHz || ds.header.requestedRateHz || 20000;
+  const fs = ds.header.achievedRateHz || ds.header.requestedRateHz || 80000;
   const nNew = ds.vVolts.length;
   // Reset tape if sample rate changed significantly (>20%)
   const sameRate = prev && Math.abs(prev.sampleRateHz - fs) / Math.max(1, fs) < 0.2;
@@ -49,19 +49,27 @@ function appendRollWave(prev: RollWaveBuffer | null, ds: CaptureDataset): RollWa
   const iAmps = new Float64Array(total);
   const vAdcMv = new Float64Array(total);
   const iAdcMv = new Float64Array(total);
+  const gapOffsets: number[] = [];
 
   if (sameRate && prev && keepOld > 0) {
     vVolts.set(prev.vVolts.subarray(oldStart, oldLen), 0);
     iAmps.set(prev.iAmps.subarray(oldStart, oldLen), 0);
     vAdcMv.set(prev.vAdcMv.subarray(oldStart, oldLen), 0);
     iAdcMv.set(prev.iAdcMv.subarray(oldStart, oldLen), 0);
+    for (const g of prev.gapOffsets) {
+      const shifted = g - oldStart;
+      if (shifted >= 0 && shifted < keepOld) gapOffsets.push(shifted);
+    }
+  }
+  if (ds.header.droppedSamples > 0) {
+    gapOffsets.push(keepOld);
   }
   vVolts.set(ds.vVolts.subarray(newStart, newStart + takeNew), keepOld);
   iAmps.set(ds.iAmps.subarray(newStart, newStart + takeNew), keepOld);
   vAdcMv.set(ds.vAdcMv.subarray(newStart, newStart + takeNew), keepOld);
   iAdcMv.set(ds.iAdcMv.subarray(newStart, newStart + takeNew), keepOld);
 
-  return { vVolts, iAmps, vAdcMv, iAdcMv, length: total, sampleRateHz: fs };
+  return { vVolts, iAmps, vAdcMv, iAdcMv, length: total, sampleRateHz: fs, gapOffsets };
 }
 
 const LS_THEME = 'sigcap.theme';
@@ -115,14 +123,17 @@ export const App: React.FC = () => {
   const [rollHz, setRollHz] = useState<number>(0);
   const [streamGapless, setStreamGapless] = useState<boolean>(false);
   const [streamFallback, setStreamFallback] = useState<boolean>(false);
+  const [streamTotalDrops, setStreamTotalDrops] = useState<number>(0);
+  const [streamGapEvents, setStreamGapEvents] = useState<number>(0);
+  const streamDropsRef = useRef<number>(0);
   const recentPktTimesRef = useRef<number[]>([]);
   const lastCapLogMsRef = useRef<number>(0);
 
   const [captureOpts, setCaptureOpts] = useState<CaptureOptions>({
     count: 4096,
-    rate_hz: 100000,
+    rate_hz: 80000,
     mode: 'll',
-    sclk_hz: 20000000,
+    sclk_hz: 26666667,
   });
   const captureOptsRef = useRef(captureOpts);
   captureOptsRef.current = captureOpts;
@@ -247,6 +258,9 @@ export const App: React.FC = () => {
     setRollHz(0);
     setStreamGapless(false);
     setStreamFallback(false);
+    setStreamTotalDrops(0);
+    setStreamGapEvents(0);
+    streamDropsRef.current = 0;
     recentPktTimesRef.current = [];
   }, [addLog]);
 
@@ -265,6 +279,7 @@ export const App: React.FC = () => {
       setDataset(rawDs);
       const ds = applySoftFilter(rawDs, filterCfgRef.current);
 
+      const dropped = rawDs.header.droppedSamples || 0;
       const now = ds.timestampMs || Date.now();
       const pt: RollPoint = {
         tMs: now,
@@ -279,6 +294,7 @@ export const App: React.FC = () => {
         iAdcNoiseUv: ds.metrics.iAdcNoiseUv,
         estFreqHz: ds.metrics.estFreqHz,
         transferMs: ds.transferMs,
+        droppedSamples: dropped,
       };
       setRollHistory((prev) => {
         const cutoff = now - ROLL_MAX_AGE_MS;
@@ -290,6 +306,12 @@ export const App: React.FC = () => {
       });
       setRollWave((prev) => appendRollWave(prev, ds));
 
+      if (dropped > 0) {
+        streamDropsRef.current += dropped;
+        setStreamTotalDrops(streamDropsRef.current);
+        setStreamGapEvents((e) => e + 1);
+      }
+
       const times = recentPktTimesRef.current;
       times.push(now);
       const rateCutoff = now - 3000;
@@ -299,19 +321,27 @@ export const App: React.FC = () => {
         setRollHz(spanS > 0.05 ? (times.length - 1) / spanS : 0);
       }
 
-      const fastMode = isContinuous || liveIntervalRef.current < 150;
-      if (!fastMode || !ds.crcVerified || now - lastCapLogMsRef.current >= 1000) {
-        lastCapLogMsRef.current = now;
-        const src: LogEntry['source'] =
-          tKind === 'usb' ? 'USB' : tKind === 'network' ? 'NET' : 'DEMO';
+      const src: LogEntry['source'] =
+        tKind === 'usb' ? 'USB' : tKind === 'network' ? 'NET' : 'DEMO';
+      if (dropped > 0) {
         addLog(
           src,
-          ds.crcVerified && ds.header.droppedSamples === 0 ? 'ok' : 'warn',
-          isContinuous ? 'STREAM' : 'CAPTURE',
-          `#${ds.id} · ${ds.header.sampleCount} pts @ ${(ds.header.achievedRateHz / 1000).toFixed(1)} kSPS · ` +
-            `${ds.metrics.vRms.toFixed(1)} Vrms / ${ds.metrics.iRms.toFixed(2)} Arms / ${ds.metrics.realPowerW.toFixed(1)} W` +
-            `${ds.header.droppedSamples > 0 ? ` · drop=${ds.header.droppedSamples}` : ''} (${ds.transferMs.toFixed(0)} ms)`,
+          'error',
+          'GAP_WARN',
+          `GAP DETECTED in #${ds.id}: +${dropped.toLocaleString()} dropped sample(s) @ ${(ds.header.achievedRateHz / 1000).toFixed(1)} kSPS (total ${streamDropsRef.current.toLocaleString()})`,
         );
+      } else {
+        const fastMode = isContinuous || liveIntervalRef.current < 150;
+        if (!fastMode || !ds.crcVerified || now - lastCapLogMsRef.current >= 1000) {
+          lastCapLogMsRef.current = now;
+          addLog(
+            src,
+            ds.crcVerified ? 'ok' : 'warn',
+            isContinuous ? 'STREAM' : 'CAPTURE',
+            `#${ds.id} · ${ds.header.sampleCount} pts @ ${(ds.header.achievedRateHz / 1000).toFixed(1)} kSPS · ` +
+              `${ds.metrics.vRms.toFixed(1)} Vrms / ${ds.metrics.iRms.toFixed(2)} Arms / ${ds.metrics.realPowerW.toFixed(1)} W (${ds.transferMs.toFixed(0)} ms)`,
+          );
+        }
       }
     },
     [addLog],
@@ -411,15 +441,18 @@ export const App: React.FC = () => {
 
     if (useContinuous && transport.streamContinuous) {
       const ac = new AbortController();
-      const rawRate = captureOpts.rate_hz || 5000;
-      const rateHz = Math.max(500, Math.min(25000, rawRate));
-      // Target ~40 ms chunks (e.g. 200 pairs @ 5 kSPS = exact 2 full 50 Hz cycles = 25 fps smooth roll)
-      const chunk = Math.max(64, Math.min(1024, Math.round(rateHz * 0.04)));
+      const rawRate = captureOpts.rate_hz || 80000;
+      const rateHz = Math.max(500, Math.min(160000, rawRate));
+      // Target 40 ms chunks (= exact 2 full 50 Hz cycles, 25 chk/s up to 100 kSPS)
+      const chunk = Math.max(64, Math.min(4096, Math.round(rateHz * 0.04)));
 
+      streamDropsRef.current = 0;
+      setStreamTotalDrops(0);
+      setStreamGapEvents(0);
       setStreamGapless(true);
       void transport
         .streamContinuous(
-          { rate_hz: rateHz, chunk, sclk_hz: captureOpts.sclk_hz || 20000000 },
+          { rate_hz: rateHz, chunk, sclk_hz: 26666667 },
           (chunkDs) => {
             ingestCapturedDataset(chunkDs, transport.kind, true);
           },
@@ -536,10 +569,10 @@ export const App: React.FC = () => {
       setGraphView(nextView);
       if (nextView === 'roll') {
         const cur = captureOptsRef.current;
-        if (cur.rate_hz === 0 || cur.rate_hz > 25000 || cur.count > 1024 || liveIntervalRef.current > 50) {
-          setCaptureOpts({ count: 200, rate_hz: 5000, mode: 'll', sclk_hz: 20000000 });
+        if (cur.rate_hz === 0 || cur.rate_hz > 160000) {
+          setCaptureOpts({ count: 3200, rate_hz: 80000, mode: 'll', sclk_hz: 26666667 });
           setLiveIntervalMs(0);
-          addLog('SYS', 'info', 'ROLL_STREAM', 'Switched to gapless continuous stream (5 kSPS, 40 ms chunks)');
+          addLog('SYS', 'info', 'ROLL_STREAM', 'Switched to gapless continuous stream (80 kSPS, 40 ms chunks)');
         }
         if (transportRef.current) {
           setLiveRunning(true);
@@ -553,6 +586,9 @@ export const App: React.FC = () => {
     setRollHistory([]);
     setRollWave(null);
     setRollHz(0);
+    setStreamTotalDrops(0);
+    setStreamGapEvents(0);
+    streamDropsRef.current = 0;
     recentPktTimesRef.current = [];
   }, []);
 
@@ -679,6 +715,9 @@ export const App: React.FC = () => {
         adcRegs={adcRegs}
         dataset={displayDataset}
         liveRunning={liveRunning}
+        streamGapless={streamGapless}
+        streamTotalDrops={streamTotalDrops}
+        streamGapEvents={streamGapEvents}
         adcMillivolts={adcMillivolts}
         onOpenConnect={() => setActiveModal('connect')}
         onOpenWifi={() => setActiveModal('wifi')}
@@ -691,6 +730,8 @@ export const App: React.FC = () => {
           rollWave={rollWave}
           rollHz={rollHz}
           streamGapless={streamGapless}
+          streamTotalDrops={streamTotalDrops}
+          streamGapEvents={streamGapEvents}
           filterCfg={filterCfg}
           yScaleMode={activeYScaleMode}
           manualY={manualY}

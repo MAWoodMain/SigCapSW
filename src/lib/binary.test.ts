@@ -135,6 +135,28 @@ describe('binary protocol & CRC-32', () => {
     expect(got[1].id).toBe(2);
     expect(got[1].iCodes[1]).toBe(33100);
   });
+
+  it('propagates non-zero dropped sample counts in ContinuousStreamDecoder for gap alerting', () => {
+    const prologue = makeSyntheticBinary([], 80000).subarray(0, SIGCAP_BIN_HEADER_BYTES);
+    const chunk = new Uint8Array(SIGCAP_STREAM_CHUNK_HDR_BYTES + 4 * 4);
+    const dv = new DataView(chunk.buffer);
+    dv.setUint32(0, SIGCAP_CHUNK_MAGIC, true);
+    dv.setUint32(4, 42, true);
+    dv.setUint16(8, 4, true);
+    dv.setUint16(10, 17, true); // 17 dropped samples!
+    dv.setUint32(12, 80000, true);
+    for (let i = 0; i < 4; i++) {
+      dv.setUint16(16 + i * 4, 32768, true);
+      dv.setUint16(16 + i * 4 + 2, 32768, true);
+    }
+    const dec = new ContinuousStreamDecoder();
+    expect(dec.push(prologue, 'network')).toHaveLength(0);
+    const got = dec.push(chunk, 'network');
+    expect(got).toHaveLength(1);
+    expect(got[0].id).toBe(42);
+    expect(got[0].header.achievedRateHz).toBe(80000);
+    expect(got[0].header.droppedSamples).toBe(17);
+  });
 });
 
 describe('DSP metrics & FFT', () => {
@@ -176,6 +198,7 @@ describe('DSP metrics & FFT', () => {
         iAdcNoiseUv: 1800,
         estFreqHz: null,
         transferMs: 112.4,
+        droppedSamples: 0,
       },
       {
         tMs: 1700000000500,
@@ -190,12 +213,16 @@ describe('DSP metrics & FFT', () => {
         iAdcNoiseUv: 1750,
         estFreqHz: 50.0,
         transferMs: 108.1,
+        droppedSamples: 5,
       },
     ]);
     const lines = csv.trim().split('\n');
     expect(lines).toHaveLength(4);
+    expect(lines[0]).toContain('total_dropped=5');
     expect(lines[1]).toContain('rel_time_s,v_rms,i_rms,real_power_w');
+    expect(lines[1]).toContain('dropped_samples');
     expect(lines[3]).toContain('0.500,48.0000');
+    expect(lines[3].endsWith(',5')).toBe(true);
   });
 
   it('folds AMC3330/AMC3302 chopper frequencies accurately and suppresses 30.6 kHz spur >40 dB with zero phase shift', () => {

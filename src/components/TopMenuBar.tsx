@@ -166,30 +166,40 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                 className="menu-item"
                 onClick={act(() =>
                   onApplyPreset(
-                    { count: 512, rate_hz: 20000, mode: 'll', sclk_hz: 20000000 },
+                    { count: 3200, rate_hz: 80000, mode: 'll', sclk_hz: 26666667 },
                     { liveIntervalMs: 0, viewMode: 'roll', startLive: true },
                   ),
                 )}
               >
-                <span>Fast Rolling (512 pts @ 20 kSPS, Max Hz)</span>
+                <span>Gapless NILM Stream (80 kSPS · 0-drop max)</span>
               </button>
               <button
                 className="menu-item"
-                onClick={act(() => onApplyPreset({ count: 2048, rate_hz: 10000, mode: 'll', sclk_hz: 20000000 }))}
+                onClick={act(() =>
+                  onApplyPreset(
+                    { count: 4000, rate_hz: 100000, mode: 'll', sclk_hz: 26666667 },
+                    { liveIntervalMs: 0, viewMode: 'roll', startLive: true },
+                  ),
+                )}
               >
-                <span>AC Mains (10 kSPS, 205 ms)</span>
+                <span>High-Rate Stream (100 kSPS · 391 KiB/s)</span>
               </button>
               <button
                 className="menu-item"
-                onClick={act(() => onApplyPreset({ count: 4096, rate_hz: 100000, mode: 'll', sclk_hz: 20000000 }))}
+                onClick={act(() =>
+                  onApplyPreset(
+                    { count: 400, rate_hz: 10000, mode: 'll', sclk_hz: 26666667 },
+                    { liveIntervalMs: 0, viewMode: 'roll', startLive: true },
+                  ),
+                )}
               >
-                <span>Fast Dual-SDO (100 kSPS)</span>
+                <span>Low-BW Rolling (10 kSPS · 40 KiB/s)</span>
               </button>
               <button
                 className="menu-item"
                 onClick={act(() => onApplyPreset({ count: 8192, rate_hz: 250000, mode: 'll', sclk_hz: 26666667 }))}
               >
-                <span>High-BW FFT (250 kSPS)</span>
+                <span>High-BW Burst FFT (250 kSPS)</span>
               </button>
               <button
                 className="menu-item"

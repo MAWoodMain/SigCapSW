@@ -604,9 +604,9 @@ export class HttpNetworkTransport implements SigCapTransport {
       throw new ContinuousStreamUnsupportedError();
     }
     const qs = new URLSearchParams({
-      rate_hz: String(Math.max(500, Math.min(25000, Math.round(opts.rate_hz)))),
-      chunk: String(Math.max(64, Math.min(1024, Math.round(opts.chunk)))),
-      sclk_hz: String(opts.sclk_hz || 20000000),
+      rate_hz: String(Math.max(500, Math.min(160000, Math.round(opts.rate_hz)))),
+      chunk: String(Math.max(64, Math.min(4096, Math.round(opts.chunk)))),
+      sclk_hz: String(opts.sclk_hz || 26666667),
     });
     const res = await this.lnaFetch(`/api/stream/continuous?${qs.toString()}`, { signal });
     if (res.status === 404) {
@@ -710,7 +710,7 @@ export class DemoTransport implements SigCapTransport {
       board: 'SigCap',
       rev: 'REV_A',
       module: 'ESP32-S3-MINI-1-N4R2',
-      fw_version: '0.2.0',
+      fw_version: '0.5.0',
       idf_version: 'v5.5.6',
       chip_rev: 'v0.2',
       mac: '1C:29:04:C3:CD:5C',

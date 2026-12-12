@@ -75,6 +75,19 @@ export interface AdcRegsResponse {
   voltage: AdcRegDump;
 }
 
+export interface StreamStats {
+  eff_rate_hz: number;
+  samples_produced: number;
+  drop_late: number;
+  drop_rvs: number;
+  drop_sram: number;
+  drop_psram: number;
+  max_isr_ns: number;
+  max_dt_ns: number;
+  sram_peak: number;
+  psram_peak: number;
+}
+
 export interface DeviceStatus {
   ok: boolean;
   board: string;
@@ -104,6 +117,7 @@ export interface DeviceStatus {
   calibration?: CalibrationData;
   last_capture_id: number;
   last_capture_count?: number;
+  stream_stats?: StreamStats;
 }
 
 export interface CaptureOptions {
@@ -187,6 +201,7 @@ export interface RollPoint {
   iAdcNoiseUv: number;
   estFreqHz: number | null;
   transferMs: number;
+  droppedSamples: number;
 }
 
 export interface RollWaveBuffer {
@@ -196,6 +211,7 @@ export interface RollWaveBuffer {
   iAdcMv: Float64Array;
   length: number;
   sampleRateHz: number;
+  gapOffsets: number[];
 }
 
 export type FilterTarget = 'both' | 'v' | 'i';

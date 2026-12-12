@@ -1,7 +1,6 @@
 import React from 'react';
 import {
   AdcRegsResponse,
-  CAPTURE_MODE_NAMES,
   CaptureDataset,
   DeviceStatus,
   TransportKind,
@@ -13,6 +12,9 @@ interface TelemetryStripProps {
   adcRegs: AdcRegsResponse | null;
   dataset: CaptureDataset | null;
   liveRunning: boolean;
+  streamGapless: boolean;
+  streamTotalDrops: number;
+  streamGapEvents: number;
   adcMillivolts: boolean;
   onOpenConnect: () => void;
   onOpenWifi: () => void;
@@ -41,6 +43,9 @@ export const TelemetryStrip: React.FC<TelemetryStripProps> = ({
   adcRegs,
   dataset,
   liveRunning,
+  streamGapless,
+  streamTotalDrops,
+  streamGapEvents,
   adcMillivolts,
   onOpenConnect,
   onOpenWifi,
@@ -168,14 +173,29 @@ export const TelemetryStrip: React.FC<TelemetryStripProps> = ({
         <div className="status-cluster">
           <span className="status-k">CAPTURE</span>
           <span className={`status-v ${liveRunning ? 'ok' : dataset ? 'info' : ''}`}>
-            {liveRunning ? 'LIVE' : dataset ? 'READY' : 'IDLE'}
+            {liveRunning ? (streamGapless ? 'STREAM' : 'LIVE') : dataset ? 'READY' : 'IDLE'}
           </span>
           <span className="status-k">RATE</span>
           <span className="status-v">{h ? fmtRate(h.achievedRateHz) : '---'}</span>
-          <span className="status-k">MODE</span>
-          <span className="status-v">
-            {h ? `${CAPTURE_MODE_NAMES[h.captureMode] ?? 'LL'} (${h.ivSkewNs}ns)` : '---'}
-          </span>
+          <span className="status-k">INTEGRITY</span>
+          {streamTotalDrops > 0 ? (
+            <span
+              className="status-v error"
+              title={`Gap detected! ${streamTotalDrops.toLocaleString()} dropped sample(s) across ${streamGapEvents} event(s)`}
+            >
+              GAP · {streamTotalDrops.toLocaleString()} DRP
+            </span>
+          ) : streamGapless ? (
+            <span className="status-v ok" title="Continuous Core-1 IRAM stream active with 0 dropped samples">
+              GAPLESS · 0 DRP
+            </span>
+          ) : h && h.droppedSamples > 0 ? (
+            <span className="status-v error">GAP · {h.droppedSamples} DRP</span>
+          ) : (
+            <span className={`status-v ${dataset ? 'ok' : ''}`}>
+              {dataset ? '0 DROPS' : '---'}
+            </span>
+          )}
         </div>
 
         <div className="status-cluster">

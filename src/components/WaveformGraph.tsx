@@ -19,6 +19,8 @@ interface WaveformGraphProps {
   rollWave: RollWaveBuffer | null;
   rollHz: number;
   streamGapless: boolean;
+  streamTotalDrops: number;
+  streamGapEvents: number;
   filterCfg: SoftFilterConfig;
   yScaleMode: YScaleMode;
   manualY: ManualYBounds;
@@ -68,6 +70,8 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   rollWave,
   rollHz,
   streamGapless,
+  streamTotalDrops,
+  streamGapEvents,
   filterCfg,
   yScaleMode,
   manualY,
@@ -515,6 +519,29 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         if (rollShowP && !adcMillivolts) drawRollSeries(getP, pAxis, colP, 1.8, 0.07);
         if (showV) drawRollSeries(getV, vAxis, colV, 2.0, 0.08);
         if (showI) drawRollSeries(getI, iAxis, colI, 1.9, 0.06);
+
+        // Draw prominent red vertical markers wherever a stream gap/drop occurred
+        const colErr = getVar('--status-error', '#ef4444');
+        for (const p of pts) {
+          if (p.droppedSamples > 0) {
+            const gx = xOfT(p.tMs);
+            if (gx >= padL && gx <= W - padR) {
+              ctx.save();
+              ctx.strokeStyle = colErr;
+              ctx.lineWidth = 1.5;
+              ctx.setLineDash([4, 3]);
+              ctx.beginPath();
+              ctx.moveTo(gx, plotTop);
+              ctx.lineTo(gx, plotTop + plotH);
+              ctx.stroke();
+              ctx.fillStyle = colErr;
+              ctx.textAlign = gx > W - padR - 42 ? 'right' : 'left';
+              ctx.textBaseline = 'top';
+              ctx.fillText(`GAP +${p.droppedSamples}`, gx + (gx > W - padR - 42 ? -3 : 3), plotTop + 4);
+              ctx.restore();
+            }
+          }
+        }
         ctx.restore();
 
         drawYAxisLabels(plotTop, plotH, vAxis, 'left', vUnit, showV ? colV : textMuted);
@@ -684,6 +711,27 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
 
       if (showV) drawWave(wV, vMean, vAxis, colV, 1.5);
       if (showI) drawWave(wI, iMean, iAxis, colI, 1.4);
+
+      if (rollWave.gapOffsets.length > 0) {
+        const colErr = getVar('--status-error', '#ef4444');
+        for (const gIdx of rollWave.gapOffsets) {
+          if (gIdx < idx0 || gIdx > idx1) continue;
+          const gx = padL + ((gIdx - idx0) / Math.max(1, visCount - 1)) * pw;
+          ctx.save();
+          ctx.strokeStyle = colErr;
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(gx, plotTop);
+          ctx.lineTo(gx, plotTop + plotH);
+          ctx.stroke();
+          ctx.fillStyle = colErr;
+          ctx.textAlign = gx > W - padR - 36 ? 'right' : 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillText('GAP', gx + (gx > W - padR - 36 ? -3 : 3), plotTop + 4);
+          ctx.restore();
+        }
+      }
       ctx.restore();
 
       const vUnit = adcMillivolts ? 'mV' : 'V';
@@ -1118,16 +1166,40 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
                   : 'WAVEFORM + FFT SPECTRUM'}
           </span>
           {viewMode === 'roll' ? (
-            <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 400, opacity: 0.8 }}>
-              {streamGapless ? 'GAPLESS' : 'BURST'}
-              {rollHz > 0 ? ` · ${rollHz.toFixed(1)} chk/s` : ' · IDLE'}
-              {dataset ? ` · ${(fsHz / 1000).toFixed(1)} kSPS` : ''}
-            </span>
+            <>
+              <span
+                className={`gap-pill ${streamTotalDrops > 0 ? 'alert' : streamGapless ? 'ok' : ''}`}
+                title={
+                  streamTotalDrops > 0
+                    ? `${streamTotalDrops.toLocaleString()} sample(s) dropped across ${streamGapEvents} event(s) — click CLR to reset counter`
+                    : streamGapless
+                      ? 'Core-1 IRAM continuous stream verified gapless (0 dropped samples)'
+                      : 'Waiting for continuous stream'
+                }
+              >
+                {streamTotalDrops > 0
+                  ? `⚠ GAP: ${streamTotalDrops.toLocaleString()} DROPS (${streamGapEvents})`
+                  : streamGapless
+                    ? '● GAPLESS · 0 DROPS'
+                    : 'BURST'}
+              </span>
+              <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 400, opacity: 0.8 }}>
+                {rollHz > 0 ? `${rollHz.toFixed(1)} chk/s` : 'IDLE'}
+                {dataset ? ` · ${(fsHz / 1000).toFixed(1)} kSPS` : ''}
+              </span>
+            </>
           ) : (
             dataset && (
-              <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 400, opacity: 0.7 }}>
-                #{dataset.id} · {dataset.header.sampleCount.toLocaleString()} pts · {(fsHz / 1000).toFixed(1)} kSPS
-              </span>
+              <>
+                <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 400, opacity: 0.7 }}>
+                  #{dataset.id} · {dataset.header.sampleCount.toLocaleString()} pts · {(fsHz / 1000).toFixed(1)} kSPS
+                </span>
+                {dataset.header.droppedSamples > 0 && (
+                  <span className="gap-pill alert">
+                    ⚠ GAP: {dataset.header.droppedSamples} DROPS
+                  </span>
+                )}
+              </>
             )
           )}
         </div>
@@ -1382,7 +1454,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
           <span>{cursorInfo}</span>
           <span>
             {viewMode === 'roll'
-              ? `${rollHz > 0 ? `${rollHz.toFixed(1)} pkt/s` : 'Idle'} · ${rollHistory.length} history pts${dataset ? ` · RTT ${dataset.transferMs.toFixed(0)} ms · CRC 0x${dataset.header.payloadCrc32.toString(16).toUpperCase().padStart(8, '0')}` : ''}`
+              ? `${rollHz > 0 ? `${rollHz.toFixed(1)} chk/s` : 'Idle'} · ${rollHistory.length} pts · Drops ${streamTotalDrops.toLocaleString()}${dataset ? ` · ${(fsHz * 4 / 1024).toFixed(0)} KiB/s` : ''}`
               : dataset
                 ? `Transfer ${dataset.transferMs.toFixed(0)} ms · Dropped ${dataset.header.droppedSamples} · CRC 0x${dataset.header.payloadCrc32.toString(16).toUpperCase().padStart(8, '0')}`
                 : 'SigCap REV A · Dual ADS8681W 16-bit SAR'}

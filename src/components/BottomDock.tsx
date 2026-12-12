@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import {
   AdcRegsResponse,
-  CaptureMode,
   CaptureOptions,
   DeviceStatus,
   LogEntry,
@@ -162,7 +161,34 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <div className="form-grid">
                 <div className="field">
-                  <label>Sample Pairs</label>
+                  <label>Sample Rate / Ch</label>
+                  <select
+                    className="select"
+                    value={captureOpts.rate_hz}
+                    onChange={(e) =>
+                      onChangeCaptureOpts({
+                        ...captureOpts,
+                        rate_hz: Number(e.target.value),
+                        mode: 'll',
+                        sclk_hz: 26666667,
+                      })
+                    }
+                  >
+                    <option value={5000}>5 kSPS (gapless · 20 KiB/s)</option>
+                    <option value={10000}>10 kSPS (gapless · 40 KiB/s)</option>
+                    <option value={20000}>20 kSPS (gapless · 79 KiB/s)</option>
+                    <option value={50000}>50 kSPS (gapless · 196 KiB/s)</option>
+                    <option value={80000}>80 kSPS (gapless max · 0 drops)</option>
+                    <option value={100000}>100 kSPS (near ceiling · 391 KiB/s)</option>
+                    <option value={125000}>125 kSPS (stress test · may drop)</option>
+                    <option value={150000}>150 kSPS (stress test · will drop)</option>
+                    <option value={250000}>250 kSPS (burst FFT only)</option>
+                    <option value={0}>MAX (~428 kSPS burst only)</option>
+                  </select>
+                </div>
+
+                <div className="field">
+                  <label>Burst Sample Pairs</label>
                   <select
                     className="select"
                     value={captureOpts.count}
@@ -175,67 +201,35 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 </div>
 
                 <div className="field">
-                  <label>Sample Rate / Ch</label>
+                  <label>Burst Poll Interval</label>
                   <select
                     className="select"
-                    value={captureOpts.rate_hz}
-                    onChange={(e) => onChangeCaptureOpts({ ...captureOpts, rate_hz: Number(e.target.value) })}
+                    value={liveIntervalMs}
+                    onChange={(e) => onChangeLiveInterval(Number(e.target.value))}
                   >
-                    <option value={1000}>1 kSPS (gapless roll)</option>
-                    <option value={2000}>2 kSPS (gapless roll)</option>
-                    <option value={5000}>5 kSPS (gapless roll default)</option>
-                    <option value={10000}>10 kSPS (gapless roll)</option>
-                    <option value={20000}>20 kSPS (gapless max)</option>
-                    <option value={25000}>25 kSPS</option>
-                    <option value={50000}>50 kSPS</option>
-                    <option value={100000}>100 kSPS</option>
-                    <option value={200000}>200 kSPS</option>
-                    <option value={250000}>250 kSPS</option>
-                    <option value={350000}>350 kSPS</option>
-                    <option value={0}>MAX (~428 kSPS)</option>
+                    <option value={0}>Max (0 ms)</option>
+                    <option value={50}>50 ms</option>
+                    <option value={100}>100 ms</option>
+                    <option value={250}>250 ms</option>
+                    <option value={500}>500 ms</option>
+                    <option value={1000}>1.0 s</option>
                   </select>
                 </div>
 
                 <div className="field">
-                  <label>Acquisition Engine</label>
-                  <select
-                    className="select"
-                    value={captureOpts.mode}
-                    onChange={(e) => onChangeCaptureOpts({ ...captureOpts, mode: e.target.value as CaptureMode })}
+                  <label>ADC Pipeline</label>
+                  <div
+                    className="input"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      opacity: 0.85,
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: 11,
+                    }}
+                    title="Locked to fastest Core-1 IRAM LL-2SDO dual-lane readout at 26.7 MHz"
                   >
-                    <option value="ll">LL-2SDO (Core-1 Burst, 0ns skew)</option>
-                    <option value="dio">DIO-2SDO (IDF Driver)</option>
-                    <option value="spi1">SPI-1SDO (Single Lane)</option>
-                    <option value="bb">BB-1SDO (1 MHz Bit-Bang)</option>
-                  </select>
-                </div>
-
-                <div className="field">
-                  <label>SPI Clock / Live Interval</label>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <select
-                      className="select"
-                      style={{ flex: 1 }}
-                      value={captureOpts.sclk_hz}
-                      onChange={(e) => onChangeCaptureOpts({ ...captureOpts, sclk_hz: Number(e.target.value) })}
-                    >
-                      <option value={10000000}>10 MHz</option>
-                      <option value={20000000}>20 MHz</option>
-                      <option value={26666667}>26.7 MHz</option>
-                    </select>
-                    <select
-                      className="select"
-                      style={{ flex: 1 }}
-                      value={liveIntervalMs}
-                      onChange={(e) => onChangeLiveInterval(Number(e.target.value))}
-                    >
-                      <option value={0}>Max (0 ms)</option>
-                      <option value={50}>50 ms</option>
-                      <option value={100}>100 ms</option>
-                      <option value={250}>250 ms</option>
-                      <option value={500}>500 ms</option>
-                      <option value={1000}>1.0 s</option>
-                    </select>
+                    Core-1 IRAM LL-2SDO · 0 ns skew
                   </div>
                 </div>
               </div>
@@ -266,6 +260,17 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   <tr><td>ADC Ranges</td><td>I: {status.adc?.i_range_name ?? '—'} · V: {status.adc?.v_range_name ?? '—'}</td></tr>
                   {adcRegs && (
                     <tr><td>ADC Alarms</td><td>U7=0x{adcRegs.current.alarm.toString(16).padStart(4, '0')} · U8=0x{adcRegs.voltage.alarm.toString(16).padStart(4, '0')}</td></tr>
+                  )}
+                  {status.stream_stats && (
+                    <tr>
+                      <td>Last Stream</td>
+                      <td>
+                        {(status.stream_stats.eff_rate_hz / 1000).toFixed(1)} kSPS ·
+                        drops(late:{status.stream_stats.drop_late} rvs:{status.stream_stats.drop_rvs} sram:{status.stream_stats.drop_sram} psram:{status.stream_stats.drop_psram}) ·
+                        ISR {(status.stream_stats.max_isr_ns / 1000).toFixed(1)} µs ·
+                        dt {(status.stream_stats.max_dt_ns / 1000).toFixed(1)} µs
+                      </td>
+                    </tr>
                   )}
                 </tbody>
               </table>
