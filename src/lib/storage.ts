@@ -1,9 +1,9 @@
 import { DEFAULT_MANUAL_Y, ManualYBounds, YScaleMode } from './axis';
-import { ROLL_WAVE_WINDOWS_MS, RollWaveWindowMs } from './rollRing';
+import { ROLL_WAVE_WINDOWS_MS, RollWaveWindowMs, WAVE_BUDGET_MB_OPTIONS, WaveBudgetMb } from './rollRing';
 import { TREND_INTERVALS_MS, TrendIntervalMs } from './trend';
 import { CaptureOptions } from './types';
 
-export type StoredGraphView = 'time' | 'fft' | 'split' | 'roll';
+export type StoredGraphView = 'time' | 'fft' | 'split' | 'roll' | 'rec';
 export type StoredRollSubMode = 'trend' | 'wave';
 export type StoredRollTrendSec = 10 | 30 | 60 | 300;
 export type StoredFftScope = 'viewport' | 'buffer';
@@ -17,6 +17,9 @@ export interface WorkbenchPrefs {
   rollWaveWindowMs: RollWaveWindowMs;
   trendIntervalMs: TrendIntervalMs;
   trendCycleLock: boolean;
+  recBudgetMb: WaveBudgetMb;
+  recStopWhenFull: boolean;
+  recShowFft: boolean;
   rollShowFft: boolean;
   rollShowP: boolean;
   rollShowF: boolean;
@@ -55,6 +58,9 @@ export const DEFAULT_WORKBENCH_PREFS: WorkbenchPrefs = {
   rollWaveWindowMs: 250,
   trendIntervalMs: 40,
   trendCycleLock: true,
+  recBudgetMb: 256,
+  recStopWhenFull: false,
+  recShowFft: false,
   rollShowFft: true,
   rollShowP: true,
   rollShowF: false,
@@ -76,7 +82,7 @@ export const DEFAULT_WORKBENCH_PREFS: WorkbenchPrefs = {
 
 export const LS_PREFS_KEY = 'sigcap.prefs.v1';
 
-const VALID_VIEWS: StoredGraphView[] = ['time', 'fft', 'split', 'roll'];
+const VALID_VIEWS: StoredGraphView[] = ['time', 'fft', 'split', 'roll', 'rec'];
 const VALID_SUBMODES: StoredRollSubMode[] = ['trend', 'wave'];
 const VALID_TREND_SECS: StoredRollTrendSec[] = [10, 30, 60, 300];
 const VALID_YMODES: YScaleMode[] = ['sym', 'zero', 'fit', 'lock'];
@@ -152,6 +158,11 @@ export function sanitizePrefs(raw: unknown): WorkbenchPrefs {
   )
     ? (r.trendIntervalMs as TrendIntervalMs)
     : def.trendIntervalMs;
+  const recBudgetMb = (WAVE_BUDGET_MB_OPTIONS as readonly number[]).includes(
+    r.recBudgetMb as number,
+  )
+    ? (r.recBudgetMb as WaveBudgetMb)
+    : def.recBudgetMb;
 
   return {
     captureOpts,
@@ -166,6 +177,10 @@ export function sanitizePrefs(raw: unknown): WorkbenchPrefs {
     trendIntervalMs,
     trendCycleLock:
       typeof r.trendCycleLock === 'boolean' ? r.trendCycleLock : def.trendCycleLock,
+    recBudgetMb,
+    recStopWhenFull:
+      typeof r.recStopWhenFull === 'boolean' ? r.recStopWhenFull : def.recStopWhenFull,
+    recShowFft: typeof r.recShowFft === 'boolean' ? r.recShowFft : def.recShowFft,
     rollShowFft: typeof r.rollShowFft === 'boolean' ? r.rollShowFft : def.rollShowFft,
     rollShowP: typeof r.rollShowP === 'boolean' ? r.rollShowP : def.rollShowP,
     rollShowF: typeof r.rollShowF === 'boolean' ? r.rollShowF : def.rollShowF,

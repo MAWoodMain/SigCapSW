@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { CaptureOptions, TransportKind } from '../lib/types';
 
 export type ModalId = 'none' | 'connect' | 'wifi' | 'adc' | 'cal' | 'filter' | 'axis' | 'diag' | 'about';
-export type GraphViewMode = 'time' | 'fft' | 'split' | 'roll';
+export type GraphViewMode = 'time' | 'fft' | 'split' | 'roll' | 'rec';
 
 interface TopMenuBarProps {
   transportKind: TransportKind;
@@ -261,7 +261,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
           {openMenu === 'display' && (
             <div className="menu-dropdown">
               <div className="menu-section-label">Graph Layout</div>
-              {(['time', 'fft', 'split', 'roll'] as GraphViewMode[]).map((m) => (
+              {(['time', 'fft', 'split', 'roll', 'rec'] as GraphViewMode[]).map((m) => (
                 <button key={m} className="menu-item" onClick={act(() => onSetGraphView(m))}>
                   <span>
                     <span className="menu-item-check">{graphView === m ? '✓' : ''}</span>
@@ -271,7 +271,9 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                         ? 'FFT Spectrum'
                         : m === 'split'
                           ? 'Split (Time + FFT)'
-                          : 'Rolling Strip-Chart (Real-Time)'}
+                          : m === 'roll'
+                            ? 'Rolling Scope (Real-Time)'
+                            : 'Long-Duration Recorder (REC)'}
                   </span>
                 </button>
               ))}

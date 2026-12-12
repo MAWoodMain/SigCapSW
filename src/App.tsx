@@ -8,12 +8,14 @@ import { ManualYBounds, YScaleMode } from './lib/axis';
 import { datasetToCsv, rollHistoryToCsv } from './lib/binary';
 import {
   applySoftFilter,
+  applySoftFilterArrays,
   describeSoftFilter,
   detectNominalGridHz,
   estimateMainsFrequency,
   MainsFreqTracker,
 } from './lib/dsp';
 import { RollWaveRing, RollWaveSnapshot } from './lib/rollRing';
+import { formatDurationSec } from './lib/stats';
 import { TrendAggregator } from './lib/trend';
 import {
   DEFAULT_CAPTURE_OPTS,
@@ -46,6 +48,7 @@ import {
 
 const ROLL_MAX_AGE_MS = 5.5 * 60 * 1000;
 const ROLL_MAX_POINTS = 18000;
+const REC_MAX_POINTS = 180000; // e.g. 2 hr @ 40 ms, 10 hr @ 200 ms, 50 hr @ 1 s
 
 const LS_THEME = 'sigcap.theme';
 const LS_CONTRAST = 'sigcap.contrast';
@@ -95,8 +98,19 @@ export const App: React.FC = () => {
   const [adcRegs, setAdcRegs] = useState<AdcRegsResponse | null>(null);
   const [dataset, setDataset] = useState<CaptureDataset | null>(null);
   const [rollHistory, setRollHistory] = useState<RollPoint[]>([]);
-  const rollWaveRingRef = useRef<RollWaveRing>(new RollWaveRing());
+  const rollWaveRingRef = useRef<RollWaveRing>(new RollWaveRing(8));
   const [rollWave, setRollWave] = useState<RollWaveSnapshot | null>(null);
+  // Dedicated long-duration REC recorder (completely separate from lean ROLL scope mode)
+  const recRingRef = useRef<RollWaveRing>(
+    new RollWaveRing(initialPrefs.recBudgetMb, { stopWhenFull: initialPrefs.recStopWhenFull }),
+  );
+  const [recWave, setRecWave] = useState<RollWaveSnapshot | null>(null);
+  const [recHistory, setRecHistory] = useState<RollPoint[]>([]);
+  const [recTotalDrops, setRecTotalDrops] = useState<number>(0);
+  const [recGapEvents, setRecGapEvents] = useState<number>(0);
+  const recDropsRef = useRef<number>(0);
+  const recTrendAggRef = useRef<TrendAggregator>(new TrendAggregator());
+  const [recZoom, setRecZoom] = useState<{ start: number; end: number }>({ start: 0, end: 1 });
   const [rollHz, setRollHz] = useState<number>(0);
   const [streamGapless, setStreamGapless] = useState<boolean>(false);
   const [streamFallback, setStreamFallback] = useState<boolean>(false);
@@ -135,6 +149,9 @@ export const App: React.FC = () => {
     rollWaveWindowMs: initialPrefs.rollWaveWindowMs,
     trendIntervalMs: initialPrefs.trendIntervalMs,
     trendCycleLock: initialPrefs.trendCycleLock,
+    recBudgetMb: initialPrefs.recBudgetMb,
+    recStopWhenFull: initialPrefs.recStopWhenFull,
+    recShowFft: initialPrefs.recShowFft,
     fftLog: initialPrefs.fftLog,
     fftScope: initialPrefs.fftScope,
   }));
@@ -145,7 +162,14 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     trendAggRef.current.configure(graphPrefs.trendIntervalMs, graphPrefs.trendCycleLock);
+    recTrendAggRef.current.configure(graphPrefs.trendIntervalMs, graphPrefs.trendCycleLock);
   }, [graphPrefs.trendIntervalMs, graphPrefs.trendCycleLock]);
+
+  useEffect(() => {
+    recRingRef.current.setStopWhenFull(graphPrefs.recStopWhenFull);
+    const snap = recRingRef.current.setBudgetMb(graphPrefs.recBudgetMb);
+    if (snap.length > 0) setRecWave(snap);
+  }, [graphPrefs.recBudgetMb, graphPrefs.recStopWhenFull]);
 
   const [acCoupling, setAcCoupling] = useState(initialPrefs.acCoupling);
   const [adcMillivolts, setAdcMillivolts] = useState(initialPrefs.adcMillivolts);
@@ -216,6 +240,9 @@ export const App: React.FC = () => {
       rollWaveWindowMs: graphPrefs.rollWaveWindowMs,
       trendIntervalMs: graphPrefs.trendIntervalMs,
       trendCycleLock: graphPrefs.trendCycleLock,
+      recBudgetMb: graphPrefs.recBudgetMb,
+      recStopWhenFull: graphPrefs.recStopWhenFull,
+      recShowFft: graphPrefs.recShowFft,
       rollShowFft: graphPrefs.rollShowFft,
       rollShowP: graphPrefs.rollShowP,
       rollShowF: graphPrefs.rollShowF,
@@ -331,7 +358,7 @@ export const App: React.FC = () => {
   );
 
   const ingestCapturedDataset = useCallback(
-    (rawDs: CaptureDataset, tKind: TransportKind, isContinuous: boolean) => {
+    (rawDs: CaptureDataset, tKind: TransportKind, isContinuous: boolean, target: 'scope' | 'rec' = 'scope') => {
       setDataset(rawDs);
       const ds = applySoftFilter(rawDs, filterCfgRef.current);
 
@@ -374,6 +401,63 @@ export const App: React.FC = () => {
       setMainsFreq(freqSnap);
 
       const now = ds.timestampMs || Date.now();
+      const src: LogEntry['source'] =
+        tKind === 'usb' ? 'USB' : tKind === 'network' ? 'NET' : 'DEMO';
+
+      if (target === 'rec') {
+        const newRecPts = recTrendAggRef.current.pushChunk(
+          ds,
+          rawDs.vVolts,
+          rawDs.metrics.vAcRms,
+          freqSnap.freqHz ?? ds.metrics.estFreqHz,
+        );
+        const recSnap = recRingRef.current.append(rawDs);
+        setRecWave(recSnap);
+
+        if (newRecPts.length > 0) {
+          const minT = recSnap.oldestTimeMs - 2000;
+          setRecHistory((prev) => {
+            let drop = 0;
+            while (drop < prev.length && prev[drop].tMs < minT) drop++;
+            const base = drop > 0 ? prev.slice(drop) : prev;
+            const next = [...base, ...newRecPts];
+            return next.length > REC_MAX_POINTS ? next.slice(next.length - REC_MAX_POINTS) : next;
+          });
+        }
+
+        if (dropped > 0) {
+          recDropsRef.current += dropped;
+          setRecTotalDrops(recDropsRef.current);
+          setRecGapEvents((e) => e + 1);
+          addLog(
+            src,
+            'error',
+            'REC_GAP',
+            `GAP in REC #${ds.id}: +${dropped.toLocaleString()} dropped sample(s) (total ${recDropsRef.current.toLocaleString()})`,
+          );
+        }
+
+        if (recSnap.atCapacity) {
+          setLiveRunning(false);
+          addLog(
+            'SYS',
+            'ok',
+            'REC_FULL',
+            `Recording reached ${(recSnap.budgetBytes / 1048576).toFixed(0)} MB limit (${formatDurationSec(recSnap.durationSec)}, ${recSnap.length.toLocaleString()} pts)`,
+          );
+        }
+
+        const times = recentPktTimesRef.current;
+        times.push(now);
+        const rateCutoff = now - 3000;
+        while (times.length > 0 && times[0] < rateCutoff) times.shift();
+        if (times.length >= 2) {
+          const spanS = (times[times.length - 1] - times[0]) / 1000;
+          setRollHz(spanS > 0.05 ? (times.length - 1) / spanS : 0);
+        }
+        return;
+      }
+
       const newPoints: RollPoint[] = isContinuous
         ? trendAggRef.current.pushChunk(
             ds,
@@ -428,8 +512,6 @@ export const App: React.FC = () => {
         setRollHz(spanS > 0.05 ? (times.length - 1) / spanS : 0);
       }
 
-      const src: LogEntry['source'] =
-        tKind === 'usb' ? 'USB' : tKind === 'network' ? 'NET' : 'DEMO';
       if (dropped > 0) {
         addLog(
           src,
@@ -567,29 +649,43 @@ export const App: React.FC = () => {
     }
 
     const useContinuous =
-      graphView === 'roll' &&
+      (graphView === 'roll' || graphView === 'rec') &&
       !streamFallback &&
       !deviceModalOpen &&
       typeof transport.streamContinuous === 'function';
 
     if (useContinuous && transport.streamContinuous) {
       const ac = new AbortController();
+      const isRec = graphView === 'rec';
       const rawRate = captureOpts.rate_hz || 80000;
       const rateHz = Math.max(500, Math.min(160000, rawRate));
       // Target 40 ms chunks (= exact 2 full 50 Hz cycles, 25 chk/s up to 100 kSPS)
       const chunk = Math.max(64, Math.min(4096, Math.round(rateHz * 0.04)));
 
-      streamDropsRef.current = 0;
       mainsFreqTrackerRef.current.reset(true);
-      trendAggRef.current.reset();
-      setStreamTotalDrops(0);
-      setStreamGapEvents(0);
+      if (isRec) {
+        recTrendAggRef.current.reset();
+        if (recRingRef.current.atCapacity) {
+          recRingRef.current.clear();
+          setRecWave(null);
+          setRecHistory([]);
+          recDropsRef.current = 0;
+          setRecTotalDrops(0);
+          setRecGapEvents(0);
+          setRecZoom({ start: 0, end: 1 });
+        }
+      } else {
+        streamDropsRef.current = 0;
+        trendAggRef.current.reset();
+        setStreamTotalDrops(0);
+        setStreamGapEvents(0);
+      }
       setStreamGapless(true);
       void transport
         .streamContinuous(
           { rate_hz: rateHz, chunk, sclk_hz: 26666667, osr: captureOpts.osr ?? 0 },
           (chunkDs) => {
-            ingestCapturedDataset(chunkDs, transport.kind, true);
+            ingestCapturedDataset(chunkDs, transport.kind, true, isRec ? 'rec' : 'scope');
           },
           ac.signal,
         )
@@ -676,6 +772,61 @@ export const App: React.FC = () => {
   }, [activeModal, triggerSingleCapture]);
 
   const handleExportCsv = useCallback(() => {
+    if (graphView === 'rec') {
+      const rw = recRingRef.current;
+      const len = rw.length;
+      if (len >= 2) {
+        const idx0 = Math.max(0, Math.floor(recZoom.start * (len - 1)));
+        const idx1 = Math.min(len - 1, Math.max(idx0 + 1, Math.ceil(recZoom.end * (len - 1))));
+        const visCount = idx1 - idx0 + 1;
+        const isZoomedSlice = recZoom.end - recZoom.start < 0.999 || len <= 250_000;
+        if (isZoomedSlice && visCount <= 250_000) {
+          const fs = rw.sampleRateHz || 80000;
+          const padL = filterCfg.enabled ? Math.min(256, idx0) : 0;
+          const padR = filterCfg.enabled ? Math.min(256, len - (idx0 + visCount)) : 0;
+          const raw = rw.copySlice(idx0 - padL, visCount + padL + padR, false);
+          let vArr = raw.v;
+          let iArr = raw.i;
+          if (filterCfg.enabled) {
+            const f = applySoftFilterArrays(raw.v, raw.i, fs, filterCfg);
+            vArr = f.v.subarray(padL, padL + visCount);
+            iArr = f.i.subarray(padL, padL + visCount);
+          }
+          const lines: string[] = [
+            `# SigCap Long-Duration Recording Raw Slice (${visCount} samples @ ${fs} Hz${filterCfg.enabled ? ', filtered' : ', raw'})`,
+            'sample_idx,time_s,v_volts,i_amps,p_watts',
+          ];
+          for (let k = 0; k < visCount; k++) {
+            const absIdx = idx0 + k;
+            const v = vArr[k];
+            const i = iArr[k];
+            lines.push(`${absIdx},${(absIdx / fs).toFixed(7)},${v.toFixed(5)},${i.toFixed(6)},${(v * i).toFixed(5)}`);
+          }
+          const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `sigcap_rec_raw_${Date.now()}${filterCfg.enabled ? '_filtered' : ''}.csv`;
+          a.click();
+          URL.revokeObjectURL(url);
+          addLog('SYS', 'ok', 'EXPORT', `Exported REC raw waveform slice CSV (${visCount.toLocaleString()} pts)`);
+          return;
+        }
+      }
+      if (recHistory.length > 0) {
+        const csv = rollHistoryToCsv(recHistory);
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `sigcap_rec_trend_${Date.now()}.csv`;
+        a.click();
+        URL.revokeObjectURL(url);
+        addLog('SYS', 'ok', 'EXPORT', `Exported REC full trend CSV (${recHistory.length.toLocaleString()} pts) — zoom into ≤250k samples to export raw waveform CSV`);
+        return;
+      }
+      return;
+    }
     if (graphView === 'roll' && rollHistory.length > 0) {
       const csv = rollHistoryToCsv(rollHistory);
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
@@ -698,11 +849,24 @@ export const App: React.FC = () => {
     a.click();
     URL.revokeObjectURL(url);
     addLog('SYS', 'ok', 'EXPORT', `Exported sigcap_capture_${displayDataset.id}.csv (${displayDataset.header.sampleCount} rows)`);
-  }, [addLog, displayDataset, filterCfg.enabled, graphView, rollHistory]);
+  }, [addLog, displayDataset, filterCfg, graphView, recHistory, recZoom, rollHistory]);
 
   const handleSetGraphView = useCallback(
     (nextView: GraphViewMode) => {
+      const prevView = graphViewRef.current;
       setGraphView(nextView);
+      if (nextView === 'rec' || prevView === 'rec') {
+        // Entering or leaving REC pauses streaming so you explicitly hit ● REC to record
+        // and never lose an existing recording or accidentally fill RAM.
+        setLiveRunning(false);
+        if (nextView === 'rec') {
+          const cur = captureOptsRef.current;
+          if (cur.rate_hz === 0 || cur.rate_hz > 160000) {
+            setCaptureOpts({ count: 3200, rate_hz: 80000, mode: 'll', sclk_hz: 26666667, osr: cur.osr ?? 0 });
+          }
+        }
+        return;
+      }
       if (nextView === 'roll') {
         const cur = captureOptsRef.current;
         if (cur.rate_hz === 0 || cur.rate_hz > 160000) {
@@ -717,6 +881,19 @@ export const App: React.FC = () => {
     },
     [addLog],
   );
+
+  const handleClearRec = useCallback(() => {
+    setLiveRunning(false);
+    recRingRef.current.clear();
+    setRecWave(null);
+    setRecHistory([]);
+    recDropsRef.current = 0;
+    setRecTotalDrops(0);
+    setRecGapEvents(0);
+    recTrendAggRef.current.reset();
+    setRecZoom({ start: 0, end: 1 });
+    addLog('SYS', 'info', 'REC_CLEAR', 'Cleared long-duration recording buffer (RAM freed)');
+  }, [addLog]);
 
   const handleClearRoll = useCallback(() => {
     setRollHistory([]);
@@ -747,6 +924,9 @@ export const App: React.FC = () => {
       rollWaveWindowMs: DEFAULT_WORKBENCH_PREFS.rollWaveWindowMs,
       trendIntervalMs: DEFAULT_WORKBENCH_PREFS.trendIntervalMs,
       trendCycleLock: DEFAULT_WORKBENCH_PREFS.trendCycleLock,
+      recBudgetMb: DEFAULT_WORKBENCH_PREFS.recBudgetMb,
+      recStopWhenFull: DEFAULT_WORKBENCH_PREFS.recStopWhenFull,
+      recShowFft: DEFAULT_WORKBENCH_PREFS.recShowFft,
       fftLog: DEFAULT_WORKBENCH_PREFS.fftLog,
       fftScope: DEFAULT_WORKBENCH_PREFS.fftScope,
     });
@@ -855,7 +1035,7 @@ export const App: React.FC = () => {
         highContrast={highContrast}
         colorblind={colorblind}
         dockCollapsed={dockCollapsed}
-        hasDataset={dataset !== null || rollHistory.length > 0}
+        hasDataset={dataset !== null || rollHistory.length > 0 || recHistory.length > 0}
         onOpenModal={setActiveModal}
         onDisconnect={() => void disconnect(true)}
         onStartDemo={() => void startDemo()}
@@ -895,6 +1075,13 @@ export const App: React.FC = () => {
           dataset={displayDataset}
           rollHistory={rollHistory}
           rollWave={rollWave}
+          recHistory={recHistory}
+          recWave={recWave}
+          recTotalDrops={recTotalDrops}
+          recGapEvents={recGapEvents}
+          recZoom={recZoom}
+          onChangeRecZoom={setRecZoom}
+          onClearRec={handleClearRec}
           rollHz={rollHz}
           streamGapless={streamGapless}
           streamTotalDrops={streamTotalDrops}
@@ -937,6 +1124,8 @@ export const App: React.FC = () => {
           dataset={displayDataset}
           rollWave={rollWave}
           rollHistory={rollHistory}
+          recWave={recWave}
+          recZoom={recZoom}
           viewMode={graphView}
           rollSubMode={graphPrefs.rollSubMode}
           rollWindowSec={graphPrefs.rollWindowSec}

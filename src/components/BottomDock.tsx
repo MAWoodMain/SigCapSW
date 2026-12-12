@@ -31,6 +31,8 @@ interface BottomDockProps {
   dataset: CaptureDataset | null;
   rollWave: RollWaveSnapshot | null;
   rollHistory: RollPoint[];
+  recWave: RollWaveSnapshot | null;
+  recZoom: { start: number; end: number };
   viewMode: GraphViewMode;
   rollSubMode: StoredRollSubMode;
   rollWindowSec: StoredRollTrendSec;
@@ -85,6 +87,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   dataset,
   rollWave,
   rollHistory,
+  recWave,
+  recZoom,
   viewMode,
   rollSubMode,
   rollWindowSec,
@@ -123,12 +127,12 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   }, [liveRunning, collapsed, leftTab]);
 
   // Keep latest live data in refs so live streaming only recomputes on liveTick (not every 40 ms chunk)
-  const latestDataRef = useRef({ dataset, rollWave, rollHistory });
-  latestDataRef.current = { dataset, rollWave, rollHistory };
+  const latestDataRef = useRef({ dataset, rollWave, rollHistory, recWave });
+  latestDataRef.current = { dataset, rollWave, rollHistory, recWave };
 
   const pausedDataVersion = liveRunning
     ? liveTick
-    : `${dataset?.id ?? 0}|${rollWave?.version ?? 0}|${rollHistory.length}`;
+    : `${dataset?.id ?? 0}|${rollWave?.version ?? 0}|${rollHistory.length}|${recWave?.version ?? 0}`;
 
   const filterKey = filterCfg.enabled
     ? `1|${filterCfg.target}|${filterCfg.notchEnabled ? filterCfg.notchFreqHz : 0}|${filterCfg.notch2Enabled ? filterCfg.notch2FreqHz : 0}|${filterCfg.notchQ}|${filterCfg.autoAliasChopper ? 1 : 0}|${filterCfg.lpfEnabled ? filterCfg.lpfCutoffHz : 0}`
@@ -136,7 +140,35 @@ export const BottomDock: React.FC<BottomDockProps> = ({
 
   const stats: ComputedStats = useMemo(() => {
     if (collapsed || leftTab !== 'stats') return null;
-    const { dataset: ds, rollWave: rw, rollHistory: rh } = latestDataRef.current;
+    const { dataset: ds, rollWave: rw, rollHistory: rh, recWave: rcw } = latestDataRef.current;
+
+    if (viewMode === 'rec') {
+      if (!rcw || rcw.length < 2) return null;
+      const ring = rcw.ring;
+      const ringLen = ring.length;
+      if (statsScope === 'buffer') {
+        return computeRollRingStats({
+          ring,
+          startLogical: 0,
+          count: ringLen,
+          scope: 'buffer',
+          adcMillivolts,
+          filterCfg,
+          liveRunning,
+        });
+      }
+      const idx0 = Math.max(0, Math.floor(recZoom.start * (ringLen - 1)));
+      const idx1 = Math.min(ringLen - 1, Math.max(idx0 + 1, Math.ceil(recZoom.end * (ringLen - 1))));
+      return computeRollRingStats({
+        ring,
+        startLogical: idx0,
+        count: idx1 - idx0 + 1,
+        scope: 'viewport',
+        adcMillivolts,
+        filterCfg,
+        liveRunning,
+      });
+    }
 
     if (viewMode === 'roll' && rollSubMode === 'trend') {
       if (rh.length === 0) return null;
@@ -221,6 +253,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     rollWaveWindowMs,
     waveZoom.start,
     waveZoom.end,
+    recZoom.start,
+    recZoom.end,
     adcMillivolts,
     filterKey,
     liveRunning,

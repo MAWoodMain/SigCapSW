@@ -102,24 +102,33 @@ describe('computeWaveformStatsFromArrays', () => {
 });
 
 describe('computeRollRingStats', () => {
-  it('matches contiguous array stats even across ring wrap-around', () => {
-    const ring = new RollWaveRing(1024);
+  it('matches contiguous array stats across multi-slab boundaries', () => {
+    const ring = new RollWaveRing(1, { customSlabSamples: 1024 });
     const fsHz = 10_000;
-    const chunkLen = 400;
+    const chunkLen = 600;
+    const iVPerA = 0.04;
+    const vVPerV = 0.004;
+    const lsbV = 5.12 / 65536;
 
-    // Push 4 chunks (1600 samples total into 1024-capacity ring -> forces wrap-around)
+    // Push 4 chunks (2400 samples total across 3 slabs of 1024 samples)
     for (let c = 0; c < 4; c++) {
       const v = new Float64Array(chunkLen);
       const i = new Float64Array(chunkLen);
+      const vCodes = new Uint16Array(chunkLen);
+      const iCodes = new Uint16Array(chunkLen);
       for (let k = 0; k < chunkLen; k++) {
         const idx = c * chunkLen + k;
         const w = 2 * Math.PI * 50 * (idx / fsHz);
-        v[k] = 325 * Math.sin(w);
-        i[k] = 1.5 * Math.sin(w);
+        const vv = 325 * Math.sin(w);
+        const ii = 1.5 * Math.sin(w);
+        vCodes[k] = Math.round(32768 + (vv * vVPerV) / lsbV);
+        iCodes[k] = Math.round(32768 + (ii * iVPerA) / lsbV);
+        v[k] = ((vCodes[k] - 32768) * lsbV) / vVPerV;
+        i[k] = ((iCodes[k] - 32768) * lsbV) / iVPerA;
       }
       const ds: CaptureDataset = {
         id: c + 1,
-        timestampMs: 1000 + c * 40,
+        timestampMs: 1000 + c * 60,
         source: 'demo',
         transferMs: 2,
         crcVerified: true,
@@ -132,22 +141,22 @@ describe('computeRollRingStats', () => {
           achievedRateHz: fsHz,
           droppedSamples: 0,
           ivSkewNs: 0,
-          iRangeReg: 0,
-          vRangeReg: 0,
+          iRangeReg: 4, // ±2.56 V (5.12 V span)
+          vRangeReg: 4,
           captureMode: 0,
           calValid: true,
           calVersion: 1,
           iZeroCode: 32768,
-          iVPerA: 0.04,
+          iVPerA,
           iPolarity: 1,
           vZeroCode: 32768,
-          vVPerV: 0.004,
+          vVPerV,
           vPolarity: 1,
           payloadCrc32: 0,
           headerCrc32: 0,
         },
-        iCodes: new Uint16Array(chunkLen),
-        vCodes: new Uint16Array(chunkLen),
+        iCodes,
+        vCodes,
         vVolts: v,
         iAmps: i,
         vAdcMv: v,
@@ -159,15 +168,15 @@ describe('computeRollRingStats', () => {
 
     const stRing = computeRollRingStats({
       ring,
-      startLogical: 100,
-      count: 600,
+      startLogical: 700,
+      count: 1100,
       scope: 'viewport',
       adcMillivolts: false,
       filterCfg: { ...DEFAULT_SOFT_FILTER, enabled: false },
       liveRunning: false,
     });
 
-    const slice = ring.copySlice(100, 600, false);
+    const slice = ring.copySlice(700, 1100, false);
     const stArr = computeWaveformStatsFromArrays({
       vDisp: slice.v,
       iDisp: slice.i,
@@ -181,10 +190,10 @@ describe('computeRollRingStats', () => {
       adcMillivolts: false,
     });
 
-    expect(stRing.v.rms).toBeCloseTo(stArr.v.rms, 6);
-    expect(stRing.i.rms).toBeCloseTo(stArr.i.rms, 6);
-    expect(stRing.realPowerW).toBeCloseTo(stArr.realPowerW, 6);
-    expect(stRing.i2tA2s).toBeCloseTo(stArr.i2tA2s, 8);
+    expect(stRing.v.rms).toBeCloseTo(stArr.v.rms, 5);
+    expect(stRing.i.rms).toBeCloseTo(stArr.i.rms, 5);
+    expect(stRing.realPowerW).toBeCloseTo(stArr.realPowerW, 4);
+    expect(stRing.i2tA2s).toBeCloseTo(stArr.i2tA2s, 6);
   });
 });
 

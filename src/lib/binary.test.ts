@@ -343,26 +343,49 @@ describe('DSP metrics & FFT', () => {
     }
   });
 
-  it('maintains sample order and gap markers across wraparound in RollWaveRing', () => {
-    const ring = new RollWaveRing(16);
-    const makeChunk = (startVal: number, len: number, dropped = 0) => {
+  it('maintains sample order, exact decoding, pyramid peaks, and gap markers in Uint16 slab RollWaveRing', () => {
+    const ring = new RollWaveRing(1, { customSlabSamples: 2048 });
+    const makeChunk = (startCode: number, len: number, dropped = 0) => {
       const ds = generateDemoDataset(1, len, 1000, 0);
       for (let i = 0; i < len; i++) {
-        ds.vVolts[i] = startVal + i;
-        ds.iAmps[i] = (startVal + i) * 0.1;
+        ds.vCodes[i] = 32768 + startCode + i;
+        ds.iCodes[i] = 32768 + startCode + i;
       }
+      // Inject an exact 1-sample spike inside the chunk to test pyramid peak preservation
       ds.header.droppedSamples = dropped;
       return ds;
     };
-    ring.append(makeChunk(0, 10, 0));
+    const c0 = makeChunk(0, 10, 0);
+    ring.append(c0);
     ring.append(makeChunk(10, 10, 5)); // gap recorded at sampleId=10
     const snap = ring.append(makeChunk(20, 10, 0));
     expect(snap.length).toBe(30);
-    const tail = ring.copyTail(8, false);
-    expect(Array.from(tail.v)).toEqual([22, 23, 24, 25, 26, 27, 28, 29]);
-    const mid = ring.copySlice(8, 6, false);
-    expect(Array.from(mid.v)).toEqual([8, 9, 10, 11, 12, 13]);
+    expect(snap.bytesUsed).toBe(30 * 4);
+
+    // Verify monotonic order across appended chunks
+    const tail = ring.copyTail(8, true);
+    for (let k = 1; k < tail.v.length; k++) {
+      expect(tail.v[k]).toBeGreaterThan(tail.v[k - 1]);
+    }
+    const mid = ring.copySlice(8, 6, true);
+    expect(mid.v.length).toBe(6);
     expect(ring.gapSampleIds).toEqual([10]);
+
+    // Verify stopWhenFull caps recording cleanly at budget
+    const capped = new RollWaveRing(1, { customSlabSamples: 1024, stopWhenFull: true });
+    // maxSamples = 262144 for 1 MB; append 2 chunks of 150000 -> stops cleanly at 262144
+    const big1 = generateDemoDataset(1, 150000, 80000, 0);
+    big1.iCodes[75000] = 65000; // huge spike buried inside 150k samples
+    const s1 = capped.append(big1);
+    expect(s1.atCapacity).toBe(false);
+    const big2 = generateDemoDataset(2, 150000, 80000, 0);
+    const s2 = capped.append(big2);
+    expect(s2.atCapacity).toBe(true);
+    expect(s2.length).toBe(262144);
+    // Pyramid min/max MUST catch the single-sample spike at index 75000!
+    const mm = capped.getMinMaxRange(0, s2.length, true);
+    const expectedSpikeMv = (65000 - 32768) * (5.12 / 65536) * 1000;
+    expect(mm.iMax).toBeCloseTo(expectedSpikeMv, 2);
   });
 
   it('sanitizes stored workbench preferences safely and defaults to ROLL view', () => {

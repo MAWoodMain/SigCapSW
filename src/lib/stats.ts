@@ -271,7 +271,7 @@ export function computeRollRingStats(params: {
   const n = Math.max(0, Math.min(ringLen - s, count));
 
   // Count recorded gap markers inside this logical range
-  const oldestId = ring.totalWritten - ringLen;
+  const oldestId = ring.oldestSampleId;
   const rangeStartId = oldestId + s;
   const rangeEndId = rangeStartId + n - 1;
   let gapCount = 0;
@@ -318,14 +318,6 @@ export function computeRollRingStats(params: {
     });
   }
 
-  // Zero-copy direct traversal over circular ring buffers
-  const cap = ring.capacity;
-  const oldestPhys = ring.oldestPhysIndex();
-  const vDispBuf = adcMillivolts ? ring.vAdcMv : ring.vVolts;
-  const iDispBuf = adcMillivolts ? ring.iAdcMv : ring.iAmps;
-  const vEngBuf = ring.vVolts;
-  const iEngBuf = ring.iAmps;
-
   if (n === 0) {
     return computeWaveformStatsFromArrays({
       vDisp: new Float64Array(0),
@@ -343,62 +335,92 @@ export function computeRollRingStats(params: {
     });
   }
 
+  // Zero-copy direct traversal over Uint16 slab segments (with uniform stride above 4M samples
+  // so even multi-hour buffers compute in <10 ms while exact pyramid gives exact Min/Max peaks).
+  const stride = n > 4_000_000 ? Math.ceil(n / 2_000_000) : 1;
+  let sampledN = 0;
   let sumV = 0, sumI = 0, sumV2 = 0, sumI2 = 0;
   let vMin = Infinity, vMax = -Infinity, iMin = Infinity, iMax = -Infinity;
   let sumVEng2 = 0, sumIEng2 = 0, sumP = 0;
   let pMax = -Infinity, pMin = Infinity;
 
-  let phys = oldestPhys + s;
-  if (phys >= cap) phys -= cap;
+  ring.forEachSegment(s, n, (vCodes, iCodes, offset, take, sc) => {
+    const end = offset + take;
+    const vZ = sc.vZeroCode;
+    const vS = sc.vVoltsPerCode;
+    const iZ = sc.iZeroCode;
+    const iS = sc.iAmpsPerCode;
+    const vMv = sc.vLsbMv;
+    const iMv = sc.iLsbMv;
+    for (let j = offset; j < end; j += stride) {
+      const vc = vCodes[j];
+      const ic = iCodes[j];
+      const ve = (vc - vZ) * vS;
+      const ie = (ic - iZ) * iS;
+      const vd = adcMillivolts ? (vc - 32768) * vMv : ve;
+      const id = adcMillivolts ? (ic - 32768) * iMv : ie;
 
-  for (let k = 0; k < n; k++) {
-    const vd = vDispBuf[phys];
-    const id = iDispBuf[phys];
-    sumV += vd;
-    sumI += id;
-    sumV2 += vd * vd;
-    sumI2 += id * id;
-    if (vd < vMin) vMin = vd;
-    if (vd > vMax) vMax = vd;
-    if (id < iMin) iMin = id;
-    if (id > iMax) iMax = id;
+      sumV += vd;
+      sumI += id;
+      sumV2 += vd * vd;
+      sumI2 += id * id;
+      if (vd < vMin) vMin = vd;
+      if (vd > vMax) vMax = vd;
+      if (id < iMin) iMin = id;
+      if (id > iMax) iMax = id;
 
-    const ve = vEngBuf[phys];
-    const ie = iEngBuf[phys];
-    sumVEng2 += ve * ve;
-    sumIEng2 += ie * ie;
-    const p = ve * ie;
-    sumP += p;
-    if (p > pMax) pMax = p;
-    if (p < pMin) pMin = p;
+      sumVEng2 += ve * ve;
+      sumIEng2 += ie * ie;
+      const p = ve * ie;
+      sumP += p;
+      if (p > pMax) pMax = p;
+      if (p < pMin) pMin = p;
+      sampledN++;
+    }
+  });
 
-    phys++;
-    if (phys >= cap) phys = 0;
+  // For strided multi-million-sample scans, ensure Min/Max are 100% exact via the pyramid
+  if (stride > 1) {
+    const mm = ring.getMinMaxRange(s, n, adcMillivolts);
+    vMin = mm.vMin;
+    vMax = mm.vMax;
+    iMin = mm.iMin;
+    iMax = mm.iMax;
   }
 
-  const meanV = sumV / n;
-  const meanI = sumI / n;
+  const denom = Math.max(1, sampledN);
+  const meanV = sumV / denom;
+  const meanI = sumI / denom;
   let varV = 0, varI = 0;
-  phys = oldestPhys + s;
-  if (phys >= cap) phys -= cap;
-  for (let k = 0; k < n; k++) {
-    const dv = vDispBuf[phys] - meanV;
-    const di = iDispBuf[phys] - meanI;
-    varV += dv * dv;
-    varI += di * di;
-    phys++;
-    if (phys >= cap) phys = 0;
-  }
+  ring.forEachSegment(s, n, (vCodes, iCodes, offset, take, sc) => {
+    const end = offset + take;
+    const vZ = sc.vZeroCode;
+    const vS = sc.vVoltsPerCode;
+    const iZ = sc.iZeroCode;
+    const iS = sc.iAmpsPerCode;
+    const vMv = sc.vLsbMv;
+    const iMv = sc.iLsbMv;
+    for (let j = offset; j < end; j += stride) {
+      const vc = vCodes[j];
+      const ic = iCodes[j];
+      const vd = adcMillivolts ? (vc - 32768) * vMv : (vc - vZ) * vS;
+      const id = adcMillivolts ? (ic - 32768) * iMv : (ic - iZ) * iS;
+      const dv = vd - meanV;
+      const di = id - meanI;
+      varV += dv * dv;
+      varI += di * di;
+    }
+  });
 
   const durationSec = n / fs;
-  const vCh = finalizeChannel(n, sumV, sumV2, vMin, vMax);
-  vCh.acRms = Math.sqrt(varV / n);
-  const iCh = finalizeChannel(n, sumI, sumI2, iMin, iMax);
-  iCh.acRms = Math.sqrt(varI / n);
+  const vCh = finalizeChannel(denom, sumV, sumV2, vMin, vMax);
+  vCh.acRms = Math.sqrt(varV / denom);
+  const iCh = finalizeChannel(denom, sumI, sumI2, iMin, iMax);
+  iCh.acRms = Math.sqrt(varI / denom);
 
-  const vEngRms = Math.sqrt(sumVEng2 / n);
-  const iEngRms = Math.sqrt(sumIEng2 / n);
-  const realPowerW = sumP / n;
+  const vEngRms = Math.sqrt(sumVEng2 / denom);
+  const iEngRms = Math.sqrt(sumIEng2 / denom);
+  const realPowerW = sumP / denom;
   const apparentPowerVa = vEngRms * iEngRms;
   const reactivePowerVar = Math.sqrt(Math.max(0, apparentPowerVa * apparentPowerVa - realPowerW * realPowerW));
   const powerFactor = apparentPowerVa > 1e-6 ? Math.max(-1, Math.min(1, realPowerW / apparentPowerVa)) : 0;
@@ -434,7 +456,7 @@ export function computeRollRingStats(params: {
     peakPosPowerW: pMax,
     peakNegPowerW: pMin,
     energyJ: realPowerW * durationSec,
-    i2tA2s: (sumIEng2 / n) * durationSec,
+    i2tA2s: (sumIEng2 / denom) * durationSec,
     estFreqHz,
     freqCycles,
   };

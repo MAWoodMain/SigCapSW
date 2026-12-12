@@ -16,7 +16,14 @@ import {
   FftResult,
   resolveActiveFilterFreqs,
 } from '../lib/dsp';
-import { ROLL_WAVE_WINDOWS_MS, RollWaveSnapshot, RollWaveWindowMs } from '../lib/rollRing';
+import {
+  ROLL_WAVE_WINDOWS_MS,
+  RollWaveSnapshot,
+  RollWaveWindowMs,
+  WAVE_BUDGET_MB_OPTIONS,
+  WaveBudgetMb,
+} from '../lib/rollRing';
+import { formatDurationSec } from '../lib/stats';
 import { StoredFftScope, StoredRollSubMode, StoredRollTrendSec } from '../lib/storage';
 import { TREND_INTERVALS_MS, TrendIntervalMs } from '../lib/trend';
 import { CaptureDataset, RollPoint, SoftFilterConfig } from '../lib/types';
@@ -34,6 +41,9 @@ export interface GraphDisplayPrefs {
   rollWaveWindowMs: RollWaveWindowMs;
   trendIntervalMs: TrendIntervalMs;
   trendCycleLock: boolean;
+  recBudgetMb: WaveBudgetMb;
+  recStopWhenFull: boolean;
+  recShowFft: boolean;
   fftLog: boolean;
   fftScope: StoredFftScope;
 }
@@ -42,6 +52,13 @@ interface WaveformGraphProps {
   dataset: CaptureDataset | null;
   rollHistory: RollPoint[];
   rollWave: RollWaveSnapshot | null;
+  recHistory: RollPoint[];
+  recWave: RollWaveSnapshot | null;
+  recTotalDrops: number;
+  recGapEvents: number;
+  recZoom: { start: number; end: number };
+  onChangeRecZoom: React.Dispatch<React.SetStateAction<{ start: number; end: number }>>;
+  onClearRec: () => void;
   rollHz: number;
   streamGapless: boolean;
   streamTotalDrops: number;
@@ -97,6 +114,13 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   dataset,
   rollHistory,
   rollWave,
+  recHistory,
+  recWave,
+  recTotalDrops,
+  recGapEvents,
+  recZoom,
+  onChangeRecZoom,
+  onClearRec,
   rollHz,
   streamGapless,
   streamTotalDrops,
@@ -145,6 +169,9 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     rollWaveWindowMs,
     trendIntervalMs,
     trendCycleLock,
+    recBudgetMb,
+    recStopWhenFull,
+    recShowFft,
     fftLog,
     fftScope,
   } = graphPrefs;
@@ -160,18 +187,22 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   const setTrendIntervalMs = (v: TrendIntervalMs) => onPatchGraphPrefs({ trendIntervalMs: v });
   const setTrendCycleLock = (fn: (v: boolean) => boolean) =>
     onPatchGraphPrefs({ trendCycleLock: fn(trendCycleLock) });
+  const setRecBudgetMb = (v: WaveBudgetMb) => onPatchGraphPrefs({ recBudgetMb: v });
+  const setRecStopWhenFull = (fn: (v: boolean) => boolean) =>
+    onPatchGraphPrefs({ recStopWhenFull: fn(recStopWhenFull) });
+  const setRecShowFft = (fn: (v: boolean) => boolean) => onPatchGraphPrefs({ recShowFft: fn(recShowFft) });
   const setFftLog = (fn: (v: boolean) => boolean) => onPatchGraphPrefs({ fftLog: fn(fftLog) });
   const setFftScope = (v: StoredFftScope) => onPatchGraphPrefs({ fftScope: v });
 
   const [rollClockMs, setRollClockMs] = useState<number>(() => Date.now());
   const [fftZoom, setFftZoom] = useState<{ start: number; end: number }>({ start: 0, end: 1 });
   const [hover, setHover] = useState<{ xFrac: number; yFrac: number } | null>(null);
-  const [dragSel, setDragSel] = useState<{ target: 'wave' | 'fft'; x0Frac: number; x1Frac: number } | null>(null);
+  const [dragSel, setDragSel] = useState<{ target: 'overview' | 'wave' | 'fft'; x0Frac: number; x1Frac: number } | null>(null);
   const [isPanning, setIsPanning] = useState(false);
   const [sizeTick, setSizeTick] = useState(0);
   const dragRef = useRef<{
     mode: 'select' | 'pan';
-    target: 'wave' | 'fft';
+    target: 'overview' | 'wave' | 'fft';
     startX: number;
     startFrac: number;
     curFrac: number;
@@ -280,29 +311,34 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     }
     const maxN = liveRunning ? 8192 : 65536;
 
-    if (viewMode === 'roll') {
-      if (!rollShowFft || !rollWave || rollWave.length < 16) {
+    if (viewMode === 'roll' || viewMode === 'rec') {
+      const activeSnap = viewMode === 'rec' ? recWave : rollWave;
+      const showFftNow = viewMode === 'rec' ? recShowFft : rollShowFft;
+      if (!showFftNow || !activeSnap || activeSnap.length < 16) {
         return {
           fftV: null,
           fftI: null,
-          fftFsHz: rollWave?.sampleRateHz || fsHz,
-          fftSourceLabel: rollSubMode === 'wave' && fftScope === 'viewport' ? 'VIEW' : 'TAIL',
+          fftFsHz: activeSnap?.sampleRateHz || fsHz,
+          fftSourceLabel: (viewMode === 'rec' || rollSubMode === 'wave') && fftScope === 'viewport' ? 'VIEW' : 'TAIL',
           fftEmptyReason: null,
         };
       }
-      const rFs = rollWave.sampleRateHz || fsHz;
-      const ring = rollWave.ring;
+      const rFs = activeSnap.sampleRateHz || fsHz;
+      const ring = activeSnap.ring;
       const ringLen = ring.length;
-      const useViewport = rollSubMode === 'wave' && fftScope === 'viewport';
+      const useViewport = (viewMode === 'rec' || rollSubMode === 'wave') && fftScope === 'viewport';
 
       let startLog = 0;
       let count = ringLen;
       if (useViewport) {
-        const targetWinPts = Math.max(2, Math.round((rFs * rollWaveWindowMs) / 1000));
-        const winLen = Math.min(ringLen, targetWinPts);
+        const zCur = viewMode === 'rec' ? recZoom : zoom;
+        const winLen =
+          viewMode === 'rec'
+            ? ringLen
+            : Math.min(ringLen, Math.max(2, Math.round((rFs * rollWaveWindowMs) / 1000)));
         const winBase = ringLen - winLen;
-        const idx0 = Math.max(0, Math.floor(zoom.start * (winLen - 1)));
-        const idx1 = Math.min(winLen - 1, Math.max(idx0 + 1, Math.ceil(zoom.end * (winLen - 1))));
+        const idx0 = Math.max(0, Math.floor(zCur.start * (winLen - 1)));
+        const idx1 = Math.min(winLen - 1, Math.max(idx0 + 1, Math.ceil(zCur.end * (winLen - 1))));
         const visCount = idx1 - idx0 + 1;
         const nFft = largestPow2(visCount, maxN);
         if (nFft < 16) {
@@ -327,7 +363,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       }
 
       const sourceLabel = useViewport ? 'VIEW' : 'TAIL';
-      const sliceKey = `${sourceLabel}|${startLog}|${count}`;
+      const sliceKey = `${viewMode}|${sourceLabel}|${startLog}|${count}`;
       const cache = rollFftCacheRef.current;
       const now = performance.now();
       const sliceChanged = cache.sliceKey !== sliceKey || cache.adcMv !== adcMillivolts || cache.fKey !== filterKey;
@@ -335,7 +371,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         !cache.v ||
         !cache.i ||
         sliceChanged ||
-        (cache.version !== rollWave.version && (now - cache.tMs >= 80 || !liveRunning));
+        (cache.version !== activeSnap.version && (now - cache.tMs >= 80 || !liveRunning));
       if (!needRecompute) {
         return {
           fftV: cache.v,
@@ -360,7 +396,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       const i = computeFft(segI, rFs, count);
       rollFftCacheRef.current = {
         tMs: now,
-        version: rollWave.version,
+        version: activeSnap.version,
         sliceKey,
         adcMv: adcMillivolts,
         fKey: filterKey,
@@ -417,6 +453,10 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     rollSubMode,
     rollShowFft,
     rollWave,
+    recWave,
+    recShowFft,
+    recZoom.start,
+    recZoom.end,
     rollWaveWindowMs,
     zoom.start,
     zoom.end,
@@ -1313,7 +1353,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         return;
       }
 
-      // ── ROLLING WAVEFORM TAPE SUB-MODE ──────────────────────────────
+      // ── ROLLING WAVEFORM TAPE SUB-MODE (Uint16 slab ring + pyramid) ──
       if (!rollWave || rollWave.length < 2) {
         drawNiceGrid(plotTop, plotH, 4);
         if (rollShowFft) {
@@ -1324,11 +1364,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       }
 
       const ring = rollWave.ring;
-      const wV = adcMillivolts ? ring.vAdcMv : ring.vVolts;
-      const wI = adcMillivolts ? ring.iAdcMv : ring.iAmps;
-      const cap = ring.capacity;
       const ringLen = ring.length;
-      const oldestPhys = ring.oldestPhysIndex();
       const wFs = ring.sampleRateHz || 20000;
 
       const targetWinPts = Math.max(2, Math.round((wFs * rollWaveWindowMs) / 1000));
@@ -1339,17 +1375,12 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       const visCount = idx1 - idx0 + 1;
       const baseLog = winBase + idx0;
 
-      const physAt = (k: number) => {
-        const p = oldestPhys + baseLog + k;
-        return p >= cap ? p - cap : p;
-      };
-
       // Non-destructive on-the-fly soft filtering on the contiguous visible slice (+ 256-sample margins)
       const filtLimit = liveRunning ? 65_536 : 250_000;
       const canFilterSlice = filterCfg.enabled && visCount <= filtLimit;
       const skippedLiveFilt = filterCfg.enabled && !canFilterSlice;
-      let filtVArr: Float64Array | null = null;
-      let filtIArr: Float64Array | null = null;
+      let decodedV: Float64Array | null = null;
+      let decodedI: Float64Array | null = null;
       if (canFilterSlice) {
         const fc = rollWaveFiltCacheRef.current;
         if (
@@ -1360,54 +1391,69 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
           fc.adcMv === adcMillivolts &&
           fc.fKey === filterKey
         ) {
-          filtVArr = fc.v;
-          filtIArr = fc.i;
+          decodedV = fc.v;
+          decodedI = fc.i;
         } else {
           const padLft = Math.min(256, baseLog);
           const padRgt = Math.min(256, ringLen - (baseLog + visCount));
           const rawSlice = ring.copySlice(baseLog - padLft, visCount + padLft + padRgt, adcMillivolts);
           const filtered = applySoftFilterArrays(rawSlice.v, rawSlice.i, wFs, filterCfg);
-          filtVArr = filtered.v.subarray(padLft, padLft + visCount);
-          filtIArr = filtered.i.subarray(padLft, padLft + visCount);
+          decodedV = filtered.v.subarray(padLft, padLft + visCount);
+          decodedI = filtered.i.subarray(padLft, padLft + visCount);
           rollWaveFiltCacheRef.current = {
             version: rollWave.version,
             baseLog,
             visCount,
             adcMv: adcMillivolts,
             fKey: filterKey,
-            v: filtVArr,
-            i: filtIArr,
+            v: decodedV,
+            i: decodedI,
           };
+        }
+      } else if (visCount <= pw * 2) {
+        const rawSlice = ring.copySlice(baseLog, visCount, adcMillivolts);
+        decodedV = rawSlice.v;
+        decodedI = rawSlice.i;
+      }
+
+      let vMean = 0;
+      let iMean = 0;
+      if (acCoupling) {
+        if (decodedV && decodedI) {
+          let sv = 0, si = 0;
+          for (let k = 0; k < visCount; k++) { sv += decodedV[k]; si += decodedI[k]; }
+          vMean = sv / visCount;
+          iMean = si / visCount;
+        } else {
+          const step = Math.max(1, Math.floor(visCount / 8192));
+          let sv = 0, si = 0, cnt = 0;
+          for (let k = 0; k < visCount; k += step) {
+            const sp = ring.getSampleAt(baseLog + k, adcMillivolts);
+            sv += sp.v;
+            si += sp.i;
+            cnt++;
+          }
+          if (cnt > 0) { vMean = sv / cnt; iMean = si / cnt; }
         }
       }
 
-      const vAt = filtVArr ? (k: number) => filtVArr![k] : (k: number) => wV[physAt(k)];
-      const iAt = filtIArr ? (k: number) => filtIArr![k] : (k: number) => wI[physAt(k)];
-
-      const vMean = acCoupling
-        ? (() => {
-            let s = 0;
-            for (let k = 0; k < visCount; k++) s += vAt(k);
-            return s / visCount;
-          })()
-        : 0;
-      const iMean = acCoupling
-        ? (() => {
-            let s = 0;
-            for (let k = 0; k < visCount; k++) s += iAt(k);
-            return s / visCount;
-          })()
-        : 0;
-
       let vRawMin = Infinity, vRawMax = -Infinity;
       let iRawMin = Infinity, iRawMax = -Infinity;
-      for (let k = 0; k < visCount; k++) {
-        const vv = vAt(k) - vMean;
-        const ii = iAt(k) - iMean;
-        if (vv < vRawMin) vRawMin = vv;
-        if (vv > vRawMax) vRawMax = vv;
-        if (ii < iRawMin) iRawMin = ii;
-        if (ii > iRawMax) iRawMax = ii;
+      if (decodedV && decodedI) {
+        for (let k = 0; k < visCount; k++) {
+          const vv = decodedV[k] - vMean;
+          const ii = decodedI[k] - iMean;
+          if (vv < vRawMin) vRawMin = vv;
+          if (vv > vRawMax) vRawMax = vv;
+          if (ii < iRawMin) iRawMin = ii;
+          if (ii > iRawMax) iRawMax = ii;
+        }
+      } else {
+        const mm = ring.getMinMaxRange(baseLog, visCount, adcMillivolts);
+        vRawMin = mm.vMin - vMean;
+        vRawMax = mm.vMax - vMean;
+        iRawMin = mm.iMin - iMean;
+        iRawMax = mm.iMax - iMean;
       }
       if (!Number.isFinite(vRawMin)) { vRawMin = -1; vRawMax = 1; }
       if (!Number.isFinite(iRawMin)) { iRawMin = -1; iRawMax = 1; }
@@ -1445,42 +1491,58 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       ctx.rect(padL, plotTop, pw, plotH);
       ctx.clip();
 
-      const drawWave = (getter: (k: number) => number, dc: number, ax: AxisScale, color: string, lw: number) => {
-        ctx.strokeStyle = color;
-        ctx.lineWidth = lw;
-        ctx.beginPath();
-        if (visCount <= pw * 2) {
-          for (let k = 0; k < visCount; k++) {
-            const x = padL + (k / Math.max(1, visCount - 1)) * pw;
-            const y = yOf(getter(k) - dc, ax);
-            if (k === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-          }
-        } else {
-          for (let px = 0; px < pw; px++) {
-            const a = Math.floor((px / pw) * visCount);
-            const b = Math.min(visCount - 1, Math.floor(((px + 1) / pw) * visCount));
-            let lo = Infinity;
-            let hi = -Infinity;
-            for (let k = a; k <= b; k++) {
-              const v = getter(k) - dc;
-              if (v < lo) lo = v;
-              if (v > hi) hi = v;
+      if (decodedV && decodedI) {
+        const drawArr = (arr: Float64Array, dc: number, ax: AxisScale, color: string, lw: number) => {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = lw;
+          ctx.beginPath();
+          if (visCount <= pw * 2) {
+            for (let k = 0; k < visCount; k++) {
+              const x = padL + (k / Math.max(1, visCount - 1)) * pw;
+              const y = yOf(arr[k] - dc, ax);
+              if (k === 0) ctx.moveTo(x, y);
+              else ctx.lineTo(x, y);
             }
-            const x = padL + px + 0.5;
-            ctx.moveTo(x, yOf(hi, ax));
-            ctx.lineTo(x, yOf(lo, ax));
+          } else {
+            for (let px = 0; px < pw; px++) {
+              const a = Math.floor((px / pw) * visCount);
+              const b = Math.min(visCount - 1, Math.floor(((px + 1) / pw) * visCount));
+              let lo = Infinity;
+              let hi = -Infinity;
+              for (let k = a; k <= b; k++) {
+                const v = arr[k] - dc;
+                if (v < lo) lo = v;
+                if (v > hi) hi = v;
+              }
+              const x = padL + px + 0.5;
+              ctx.moveTo(x, yOf(hi, ax));
+              ctx.lineTo(x, yOf(lo, ax));
+            }
           }
-        }
-        ctx.stroke();
-      };
-
-      if (showV) drawWave(vAt, vMean, vAxis, colV, 1.5);
-      if (showI) drawWave(iAt, iMean, iAxis, colI, 1.4);
+          ctx.stroke();
+        };
+        if (showV) drawArr(decodedV, vMean, vAxis, colV, 1.5);
+        if (showI) drawArr(decodedI, iMean, iAxis, colI, 1.4);
+      } else {
+        const buckets = ring.getPixelBuckets(baseLog, visCount, pw, adcMillivolts);
+        const drawBuckets = (loArr: Float32Array, hiArr: Float32Array, dc: number, ax: AxisScale, color: string, lw: number) => {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = lw;
+          ctx.beginPath();
+          for (let px = 0; px < loArr.length; px++) {
+            const x = padL + px + 0.5;
+            ctx.moveTo(x, yOf(hiArr[px] - dc, ax));
+            ctx.lineTo(x, yOf(loArr[px] - dc, ax));
+          }
+          ctx.stroke();
+        };
+        if (showV) drawBuckets(buckets.vLo, buckets.vHi, vMean, vAxis, colV, 1.5);
+        if (showI) drawBuckets(buckets.iLo, buckets.iHi, iMean, iAxis, colI, 1.4);
+      }
 
       if (ring.gapSampleIds.length > 0) {
         const colErr = getVar('--status-error', '#ef4444');
-        const visStartSampleId = ring.totalWritten - ringLen + baseLog;
+        const visStartSampleId = ring.oldestSampleId + baseLog;
         const visEndSampleId = visStartSampleId + visCount - 1;
         for (const gId of ring.gapSampleIds) {
           if (gId < visStartSampleId || gId > visEndSampleId) continue;
@@ -1529,8 +1591,11 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         const hx = Math.max(padL, Math.min(W - padR, hover.xFrac * W));
         const frac = (hx - padL) / pw;
         const kRel = Math.max(0, Math.min(visCount - 1, Math.round(frac * (visCount - 1))));
-        const vVal = vAt(kRel) - vMean;
-        const iVal = iAt(kRel) - iMean;
+        const rawPt = ring.getSampleAt(baseLog + kRel, adcMillivolts);
+        const vRawVal = decodedV ? decodedV[kRel] : rawPt.v;
+        const iRawVal = decodedI ? decodedI[kRel] : rawPt.i;
+        const vVal = vRawVal - vMean;
+        const iVal = iRawVal - iMean;
 
         ctx.save();
         ctx.strokeStyle = textPrim;
@@ -1557,9 +1622,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
 
         const agoMs = ((winLen - 1 - (idx0 + kRel)) / wFs) * 1000;
         const tStr = agoMs >= 1000 ? `-${(agoMs / 1000).toFixed(4)} s` : `-${agoMs.toFixed(3)} ms`;
-        const pW = adcMillivolts
-          ? ring.vVolts[physAt(kRel)] * ring.iAmps[physAt(kRel)]
-          : vAt(kRel) * iAt(kRel);
+        const pW = adcMillivolts ? rawPt.vVolts * rawPt.iAmps : vRawVal * iRawVal;
         waveCursor = `${tStr} · V=${vVal.toFixed(2)} ${vUnit} · I=${iVal.toFixed(4)} ${iUnit} · P=${pW.toFixed(2)} W`;
       }
 
@@ -1568,6 +1631,444 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         if (fftCur) waveCursor = fftCur;
       }
       setCursorInfo(waveCursor);
+      return;
+    }
+
+    // ── LONG-DURATION RECORDER MODE (OVERVIEW TREND + FULL RAW WAVEFORM) ──
+    if (viewMode === 'rec') {
+      const ovTop = 14;
+      const ovH = recShowFft ? Math.floor((H - 92) * 0.25) : Math.floor((H - 64) * 0.34);
+      const waveTop = ovTop + ovH + 28;
+      const waveH = recShowFft ? Math.floor((H - 92) * 0.43) : H - waveTop - 24;
+      const recFftTop = waveTop + waveH + 28;
+      const recFftH = H - recFftTop - 24;
+      const vUnit = adcMillivolts ? 'mV' : 'V';
+      const iUnit = adcMillivolts ? 'mV' : 'A';
+
+      if (!recWave || recWave.length < 2) {
+        drawNiceGrid(ovTop, ovH, 3);
+        drawNiceGrid(waveTop, waveH, 4);
+        if (recShowFft) {
+          renderFftPane(null, null, fsHz, recFftTop, recFftH, vUnit, iUnit);
+        }
+        setCursorInfo('Long-duration recorder ready — click ● REC to record minutes/hours of full-rate raw waveforms');
+        return;
+      }
+
+      const ring = recWave.ring;
+      const ringLen = ring.length;
+      const wFs = ring.sampleRateHz || 80000;
+      const totalDurSec = ringLen / wFs;
+      const tOriginMs = recWave.oldestTimeMs;
+      const tEndMs = recWave.latestTimeMs;
+      const totalSpanMs = Math.max(1, tEndMs - tOriginMs);
+
+      const fmtElapsed = (sec: number): string => {
+        if (sec >= 3600) {
+          const hr = Math.floor(sec / 3600);
+          const mn = Math.floor((sec % 3600) / 60);
+          const s = Math.floor(sec % 60);
+          return `${hr}:${String(mn).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+        }
+        if (sec >= 60) {
+          const mn = Math.floor(sec / 60);
+          const s = sec - mn * 60;
+          return `${mn}:${s < 10 ? '0' : ''}${s.toFixed(sec >= 300 ? 0 : 1)}`;
+        }
+        if (sec >= 1) return `${sec.toFixed(2)}s`;
+        return `${(sec * 1000).toFixed(1)}ms`;
+      };
+
+      // 1) TOP PANE: FULL-DURATION OVERVIEW TREND
+      const ovPts = recHistory;
+      const getOvV = (p: RollPoint) => (adcMillivolts ? p.vAdcMeanMv : p.vRms);
+      const getOvI = (p: RollPoint) => (adcMillivolts ? p.iAdcMeanMv : p.iRms);
+      const getOvP = (p: RollPoint) => p.realPowerW;
+
+      let ovVMin = Infinity, ovVMax = -Infinity;
+      let ovIMin = Infinity, ovIMax = -Infinity;
+      let ovPMin = Infinity, ovPMax = -Infinity;
+      for (const p of ovPts) {
+        const vv = getOvV(p), ii = getOvI(p), pp = getOvP(p);
+        if (vv < ovVMin) ovVMin = vv;
+        if (vv > ovVMax) ovVMax = vv;
+        if (ii < ovIMin) ovIMin = ii;
+        if (ii > ovIMax) ovIMax = ii;
+        if (pp < ovPMin) ovPMin = pp;
+        if (pp > ovPMax) ovPMax = pp;
+      }
+      if (!Number.isFinite(ovVMin)) { ovVMin = 0; ovVMax = 1; }
+      if (!Number.isFinite(ovIMin)) { ovIMin = 0; ovIMax = 1; }
+      if (!Number.isFinite(ovPMin)) { ovPMin = 0; ovPMax = 1; }
+
+      const ovVAxis = computeNiceYAxis(ovVMin, ovVMax, 'zero', { minHalfSpan: adcMillivolts ? 0.5 : 1.0 });
+      const ovIAxis = computeNiceYAxis(ovIMin, ovIMax, 'zero', { forcedDivCount: ovVAxis.divCount, minHalfSpan: adcMillivolts ? 0.5 : 0.05 });
+      const ovPAxis = computeNiceYAxis(ovPMin, ovPMax, 'zero', { forcedDivCount: ovVAxis.divCount, minHalfSpan: 0.5 });
+
+      const ovXItems: Array<{ frac: number; label: string }> = [];
+      const ovDivs = 6;
+      for (let i = 0; i <= ovDivs; i++) {
+        const f = i / ovDivs;
+        ovXItems.push({ frac: f, label: fmtElapsed(f * totalDurSec) });
+      }
+      drawNiceGrid(ovTop, ovH, ovVAxis.divCount, ovXItems.map((x) => x.frac));
+
+      const xOfOvT = (tMs: number) => padL + Math.max(0, Math.min(1, (tMs - tOriginMs) / totalSpanMs)) * pw;
+      const yOfOv = (val: number, ax: AxisScale) => ovTop + ovH * (1 - (val - ax.min) / (ax.max - ax.min));
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(padL, ovTop, pw, ovH);
+      ctx.clip();
+
+      const drawOvLine = (fn: (p: RollPoint) => number, ax: AxisScale, color: string, lw: number) => {
+        if (ovPts.length === 0) return;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = lw;
+        ctx.beginPath();
+        const step = Math.max(1, Math.floor(ovPts.length / (pw * 2)));
+        let started = false;
+        for (let k = 0; k < ovPts.length; k += step) {
+          const x = xOfOvT(ovPts[k].tMs);
+          const y = yOfOv(fn(ovPts[k]), ax);
+          if (!started) { ctx.moveTo(x, y); started = true; }
+          else ctx.lineTo(x, y);
+        }
+        const last = ovPts[ovPts.length - 1];
+        ctx.lineTo(xOfOvT(last.tMs), yOfOv(fn(last), ax));
+        ctx.stroke();
+      };
+      if (rollShowP && !adcMillivolts) drawOvLine(getOvP, ovPAxis, colP, 1.5);
+      if (showV) drawOvLine(getOvV, ovVAxis, colV, 1.6);
+      if (showI) drawOvLine(getOvI, ovIAxis, colI, 1.6);
+
+      // Highlight current raw-waveform viewport bracket on the full overview timeline
+      const brX0 = padL + recZoom.start * pw;
+      const brX1 = padL + recZoom.end * pw;
+      const brW = Math.max(3, brX1 - brX0);
+      ctx.fillStyle = colV;
+      ctx.globalAlpha = 0.14;
+      ctx.fillRect(brX0, ovTop, brW, ovH);
+      ctx.globalAlpha = 0.85;
+      ctx.strokeStyle = colV;
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(brX0, ovTop + 0.5, brW, ovH - 1);
+      ctx.restore();
+
+      drawYAxisLabels(ovTop, ovH, ovVAxis, 'left', vUnit, showV ? colV : textMuted);
+      drawYAxisLabels(ovTop, ovH, ovIAxis, 'right', iUnit, showI ? colI : textMuted);
+      drawXTickLabels(ovTop, ovH, ovXItems);
+
+      ctx.save();
+      ctx.fillStyle = textMuted;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(
+        `OVERVIEW TREND · ${formatDurationSec(totalDurSec)} (${ovPts.length.toLocaleString()} pts) · Drag to jump raw waveform`,
+        padL + 6,
+        ovTop + 4,
+      );
+      ctx.restore();
+
+      // 2) BOTTOM/MIDDLE PANE: FULL-RESOLUTION RAW WAVEFORM
+      const idx0 = Math.max(0, Math.floor(recZoom.start * (ringLen - 1)));
+      const idx1 = Math.min(ringLen - 1, Math.max(idx0 + 1, Math.ceil(recZoom.end * (ringLen - 1))));
+      const visCount = idx1 - idx0 + 1;
+
+      const filtLimit = liveRunning ? 65_536 : 250_000;
+      const canFilterSlice = filterCfg.enabled && visCount <= filtLimit;
+      const skippedLiveFilt = filterCfg.enabled && !canFilterSlice;
+      let decodedV: Float64Array | null = null;
+      let decodedI: Float64Array | null = null;
+      if (canFilterSlice) {
+        const fc = rollWaveFiltCacheRef.current;
+        if (
+          fc &&
+          fc.version === recWave.version &&
+          fc.baseLog === idx0 &&
+          fc.visCount === visCount &&
+          fc.adcMv === adcMillivolts &&
+          fc.fKey === filterKey
+        ) {
+          decodedV = fc.v;
+          decodedI = fc.i;
+        } else {
+          const padLft = Math.min(256, idx0);
+          const padRgt = Math.min(256, ringLen - (idx0 + visCount));
+          const rawSlice = ring.copySlice(idx0 - padLft, visCount + padLft + padRgt, adcMillivolts);
+          const filtered = applySoftFilterArrays(rawSlice.v, rawSlice.i, wFs, filterCfg);
+          decodedV = filtered.v.subarray(padLft, padLft + visCount);
+          decodedI = filtered.i.subarray(padLft, padLft + visCount);
+          rollWaveFiltCacheRef.current = {
+            version: recWave.version,
+            baseLog: idx0,
+            visCount,
+            adcMv: adcMillivolts,
+            fKey: filterKey,
+            v: decodedV,
+            i: decodedI,
+          };
+        }
+      } else if (visCount <= pw * 2) {
+        const rawSlice = ring.copySlice(idx0, visCount, adcMillivolts);
+        decodedV = rawSlice.v;
+        decodedI = rawSlice.i;
+      }
+
+      let vMean = 0;
+      let iMean = 0;
+      if (acCoupling) {
+        if (decodedV && decodedI) {
+          let sv = 0, si = 0;
+          for (let k = 0; k < visCount; k++) { sv += decodedV[k]; si += decodedI[k]; }
+          vMean = sv / visCount;
+          iMean = si / visCount;
+        } else {
+          const step = Math.max(1, Math.floor(visCount / 8192));
+          let sv = 0, si = 0, cnt = 0;
+          for (let k = 0; k < visCount; k += step) {
+            const sp = ring.getSampleAt(idx0 + k, adcMillivolts);
+            sv += sp.v;
+            si += sp.i;
+            cnt++;
+          }
+          if (cnt > 0) { vMean = sv / cnt; iMean = si / cnt; }
+        }
+      }
+
+      let vRawMin = Infinity, vRawMax = -Infinity;
+      let iRawMin = Infinity, iRawMax = -Infinity;
+      if (decodedV && decodedI) {
+        for (let k = 0; k < visCount; k++) {
+          const vv = decodedV[k] - vMean;
+          const ii = decodedI[k] - iMean;
+          if (vv < vRawMin) vRawMin = vv;
+          if (vv > vRawMax) vRawMax = vv;
+          if (ii < iRawMin) iRawMin = ii;
+          if (ii > iRawMax) iRawMax = ii;
+        }
+      } else {
+        const mm = ring.getMinMaxRange(idx0, visCount, adcMillivolts);
+        vRawMin = mm.vMin - vMean;
+        vRawMax = mm.vMax - vMean;
+        iRawMin = mm.iMin - iMean;
+        iRawMax = mm.iMax - iMean;
+      }
+      if (!Number.isFinite(vRawMin)) { vRawMin = -1; vRawMax = 1; }
+      if (!Number.isFinite(iRawMin)) { iRawMin = -1; iRawMax = 1; }
+
+      const vAxis = computeNiceYAxis(vRawMin, vRawMax, yScaleMode, {
+        minHalfSpan: adcMillivolts ? 0.5 : 1.0,
+        lockedBounds: [manualY.vMin, manualY.vMax],
+      });
+      const iAxis = computeNiceYAxis(iRawMin, iRawMax, yScaleMode, {
+        forcedDivCount: vAxis.divCount,
+        minHalfSpan: adcMillivolts ? 0.5 : 0.05,
+        lockedBounds: [manualY.iMin, manualY.iMax],
+      });
+      lastYBoundsRef.current = { vMin: vAxis.min, vMax: vAxis.max, iMin: iAxis.min, iMax: iAxis.max };
+
+      const t0S = idx0 / wFs;
+      const t1S = idx1 / wFs;
+      const durS = Math.max(1e-9, t1S - t0S);
+      const xItems: Array<{ frac: number; label: string }> = [];
+      if (durS >= 60) {
+        for (let i = 0; i <= 6; i++) {
+          const f = i / 6;
+          xItems.push({ frac: f, label: fmtElapsed(t0S + f * durS) });
+        }
+      } else {
+        const useSec = durS >= 0.9;
+        const xScale = useSec ? 1 : 1e3;
+        const xUnit = useSec ? 's' : 'ms';
+        const xt = computeNiceXTicks(t0S * xScale, t1S * xScale, 5);
+        const span = Math.max(1e-9, (t1S - t0S) * xScale);
+        for (const v of xt.ticks) {
+          xItems.push({ frac: (v - t0S * xScale) / span, label: formatAxisTick(v, xt.step, xUnit) });
+        }
+      }
+
+      drawNiceGrid(waveTop, waveH, vAxis.divCount, xItems.map((x) => x.frac));
+      drawZeroLine(waveTop, waveH, vAxis);
+
+      const yOfW = (val: number, ax: AxisScale) => waveTop + waveH * (1 - (val - ax.min) / (ax.max - ax.min));
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(padL, waveTop, pw, waveH);
+      ctx.clip();
+
+      if (decodedV && decodedI) {
+        const drawArr = (arr: Float64Array, dc: number, ax: AxisScale, color: string, lw: number) => {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = lw;
+          ctx.beginPath();
+          if (visCount <= pw * 2) {
+            for (let k = 0; k < visCount; k++) {
+              const x = padL + (k / Math.max(1, visCount - 1)) * pw;
+              const y = yOfW(arr[k] - dc, ax);
+              if (k === 0) ctx.moveTo(x, y);
+              else ctx.lineTo(x, y);
+            }
+          } else {
+            for (let px = 0; px < pw; px++) {
+              const a = Math.floor((px / pw) * visCount);
+              const b = Math.min(visCount - 1, Math.floor(((px + 1) / pw) * visCount));
+              let lo = Infinity, hi = -Infinity;
+              for (let k = a; k <= b; k++) {
+                const v = arr[k] - dc;
+                if (v < lo) lo = v;
+                if (v > hi) hi = v;
+              }
+              const x = padL + px + 0.5;
+              ctx.moveTo(x, yOfW(hi, ax));
+              ctx.lineTo(x, yOfW(lo, ax));
+            }
+          }
+          ctx.stroke();
+        };
+        if (showV) drawArr(decodedV, vMean, vAxis, colV, 1.5);
+        if (showI) drawArr(decodedI, iMean, iAxis, colI, 1.4);
+      } else {
+        const buckets = ring.getPixelBuckets(idx0, visCount, pw, adcMillivolts);
+        const drawBuckets = (loArr: Float32Array, hiArr: Float32Array, dc: number, ax: AxisScale, color: string, lw: number) => {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = lw;
+          ctx.beginPath();
+          for (let px = 0; px < loArr.length; px++) {
+            const x = padL + px + 0.5;
+            ctx.moveTo(x, yOfW(hiArr[px] - dc, ax));
+            ctx.lineTo(x, yOfW(loArr[px] - dc, ax));
+          }
+          ctx.stroke();
+        };
+        if (showV) drawBuckets(buckets.vLo, buckets.vHi, vMean, vAxis, colV, 1.5);
+        if (showI) drawBuckets(buckets.iLo, buckets.iHi, iMean, iAxis, colI, 1.4);
+      }
+
+      if (ring.gapSampleIds.length > 0) {
+        const colErr = getVar('--status-error', '#ef4444');
+        const visStartId = ring.oldestSampleId + idx0;
+        const visEndId = visStartId + visCount - 1;
+        for (const gId of ring.gapSampleIds) {
+          if (gId < visStartId || gId > visEndId) continue;
+          const gx = padL + ((gId - visStartId) / Math.max(1, visCount - 1)) * pw;
+          ctx.save();
+          ctx.strokeStyle = colErr;
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(gx, waveTop);
+          ctx.lineTo(gx, waveTop + waveH);
+          ctx.stroke();
+          ctx.fillStyle = colErr;
+          ctx.textAlign = gx > W - padR - 36 ? 'right' : 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillText('GAP', gx + (gx > W - padR - 36 ? -3 : 3), waveTop + 4);
+          ctx.restore();
+        }
+      }
+      ctx.restore();
+
+      drawYAxisLabels(waveTop, waveH, vAxis, 'left', vUnit, showV ? colV : textMuted);
+      drawYAxisLabels(waveTop, waveH, iAxis, 'right', iUnit, showI ? colI : textMuted);
+      drawXTickLabels(waveTop, waveH, xItems);
+
+      ctx.save();
+      ctx.fillStyle = textMuted;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(
+        `RAW WAVEFORM · ${fmtElapsed(t0S)} → ${fmtElapsed(t1S)} (Δ ${formatDurationSec(durS)} · ${visCount.toLocaleString()} pts${skippedLiveFilt ? (liveRunning ? ' · raw >65k live' : ' · raw >250k') : filterCfg.enabled ? ' · FLT ON' : ''})`,
+        padL + 6,
+        waveTop + 4,
+      );
+      ctx.restore();
+
+      let recCursor =
+        `REC ${formatDurationSec(totalDurSec)} · Viewport ${formatDurationSec(durS)} (${visCount.toLocaleString()} / ${ringLen.toLocaleString()} pts) · ` +
+        `Drag Overview to jump · Drag Raw Wave to zoom X · Shift+drag to pan`;
+
+      if (dragSel && dragSel.target === 'overview') {
+        const lo = Math.min(dragSel.x0Frac, dragSel.x1Frac);
+        const hi = Math.max(dragSel.x0Frac, dragSel.x1Frac);
+        const dtSec = Math.max(0, (hi - lo) * totalDurSec);
+        const spanLbl = formatSpanSec(dtSec);
+        drawDragSelection(ovTop, ovH, dragSel.x0Frac, dragSel.x1Frac, spanLbl);
+        recCursor = `Jump Raw Wave: ${fmtElapsed(lo * totalDurSec)} → ${fmtElapsed(hi * totalDurSec)} (Δ ${spanLbl}) · Release to inspect · Esc to cancel`;
+      } else if (dragSel && dragSel.target === 'wave') {
+        const lo = Math.min(dragSel.x0Frac, dragSel.x1Frac);
+        const hi = Math.max(dragSel.x0Frac, dragSel.x1Frac);
+        const dtSec = Math.max(0, (hi - lo) * durS);
+        const spanLbl = formatSpanSec(dtSec);
+        drawDragSelection(waveTop, waveH, dragSel.x0Frac, dragSel.x1Frac, spanLbl);
+        recCursor = `Zoom Raw X: ${fmtElapsed(t0S + lo * durS)} → ${fmtElapsed(t0S + hi * durS)} (Δ ${spanLbl}) · Release to zoom · Esc to cancel`;
+      } else if (!dragSel && hover) {
+        const hy = hover.yFrac * H;
+        const hx = Math.max(padL, Math.min(W - padR, hover.xFrac * W));
+        const frac = (hx - padL) / pw;
+        if (hy >= ovTop && hy <= ovTop + ovH && ovPts.length > 0) {
+          const targetT = tOriginMs + frac * totalSpanMs;
+          let best = ovPts[0];
+          let bestD = Math.abs(best.tMs - targetT);
+          for (let k = 1; k < ovPts.length; k++) {
+            const d = Math.abs(ovPts[k].tMs - targetT);
+            if (d < bestD) { best = ovPts[k]; bestD = d; }
+          }
+          const bx = xOfOvT(best.tMs);
+          ctx.save();
+          ctx.strokeStyle = textPrim;
+          ctx.globalAlpha = 0.45;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(bx, ovTop);
+          ctx.lineTo(bx, ovTop + ovH);
+          ctx.stroke();
+          ctx.restore();
+          const elSec = Math.max(0, (best.tMs - tOriginMs) / 1000);
+          recCursor = `Overview @ ${fmtElapsed(elSec)} · V=${getOvV(best).toFixed(1)} ${vUnit} · I=${getOvI(best).toFixed(3)} ${iUnit} · P=${best.realPowerW.toFixed(2)} W · PF=${best.powerFactor.toFixed(2)}`;
+        } else if (hy >= waveTop && hy <= waveTop + waveH) {
+          const kRel = Math.max(0, Math.min(visCount - 1, Math.round(frac * (visCount - 1))));
+          const rawPt = ring.getSampleAt(idx0 + kRel, adcMillivolts);
+          const vRawVal = decodedV ? decodedV[kRel] : rawPt.v;
+          const iRawVal = decodedI ? decodedI[kRel] : rawPt.i;
+          const vVal = vRawVal - vMean;
+          const iVal = iRawVal - iMean;
+
+          ctx.save();
+          ctx.strokeStyle = textPrim;
+          ctx.globalAlpha = 0.45;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(hx, waveTop);
+          ctx.lineTo(hx, waveTop + waveH);
+          ctx.stroke();
+          ctx.restore();
+
+          if (showV) {
+            ctx.fillStyle = colV;
+            ctx.beginPath();
+            ctx.arc(hx, yOfW(vVal, vAxis), 3.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          if (showI) {
+            ctx.fillStyle = colI;
+            ctx.beginPath();
+            ctx.arc(hx, yOfW(iVal, iAxis), 3.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          const tSampleS = (idx0 + kRel) / wFs;
+          const pW = adcMillivolts ? rawPt.vVolts * rawPt.iAmps : vRawVal * iRawVal;
+          recCursor = `Raw @ ${fmtElapsed(tSampleS)} (#${(idx0 + kRel).toLocaleString()}) · V=${vVal.toFixed(2)} ${vUnit} · I=${iVal.toFixed(4)} ${iUnit} · P=${pW.toFixed(2)} W`;
+        }
+      }
+
+      if (recShowFft) {
+        const fftCur = renderFftPane(fftV, fftI, fftFsHz, recFftTop, recFftH, vUnit, iUnit);
+        if (fftCur) recCursor = fftCur;
+      }
+
+      setCursorInfo(recCursor);
       return;
     }
 
@@ -1775,6 +2276,10 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     viewMode,
     rollHistory,
     rollWave,
+    recHistory,
+    recWave,
+    recZoom,
+    recShowFft,
     rollSubMode,
     rollWindowSec,
     rollWaveWindowMs,
@@ -1816,28 +2321,38 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   const curPadR = (curPowerActive && showI) || curFreqOuter ? 132 : 66;
 
   // Compute dynamic minimum X-zoom span so you can zoom all the way down to ~24 individual samples
-  // (e.g. ~300 µs inside a 5-second 400,000-sample capture at 80 kSPS!)
+  // (e.g. ~300 µs inside a 5-second or 1-hour capture at 80 kSPS!)
   const activeWaveSamples =
-    viewMode === 'roll' && rollSubMode === 'wave' && rollWave
-      ? Math.min(rollWave.length, Math.max(64, Math.round((rollWave.sampleRateHz * rollWaveWindowMs) / 1000)))
-      : dataset?.header.sampleCount ?? 4096;
+    viewMode === 'rec' && recWave
+      ? Math.max(64, recWave.length)
+      : viewMode === 'roll' && rollSubMode === 'wave' && rollWave
+        ? Math.min(rollWave.length, Math.max(64, Math.round((rollWave.sampleRateHz * rollWaveWindowMs) / 1000)))
+        : dataset?.header.sampleCount ?? 4096;
   const waveMinSpan =
     viewMode === 'roll' && rollSubMode === 'trend'
       ? Math.max(0.002, 0.2 / Math.max(1, rollWindowSec))
-      : Math.max(1e-5, 24 / Math.max(64, activeWaveSamples));
+      : Math.max(1e-8, 24 / Math.max(64, activeWaveSamples));
   const fftMinSpan = Math.max(0.002, 16 / Math.max(64, fftV?.freqsHz.length ?? 4096));
 
-  const isFftTarget = (clientY: number, rect: DOMRect): boolean => {
-    if (viewMode === 'fft') return true;
-    const hasSplitFft = viewMode === 'split' || (viewMode === 'roll' && rollShowFft);
-    if (!hasSplitFft) return false;
+  const resolveDragTarget = (clientY: number, rect: DOMRect): 'overview' | 'wave' | 'fft' => {
     const yFrac = (clientY - rect.top) / Math.max(1, rect.height);
-    return yFrac > 0.57;
+    if (viewMode === 'rec') {
+      if (recShowFft) {
+        if (yFrac <= 0.27) return 'overview';
+        return yFrac > 0.7 ? 'fft' : 'wave';
+      }
+      return yFrac <= 0.36 ? 'overview' : 'wave';
+    }
+    if (viewMode === 'fft') return 'fft';
+    const hasSplitFft = viewMode === 'split' || (viewMode === 'roll' && rollShowFft);
+    if (hasSplitFft && yFrac > 0.57) return 'fft';
+    return 'wave';
   };
 
-  const canZoomTarget = (target: 'wave' | 'fft'): boolean => {
+  const canZoomTarget = (target: 'overview' | 'wave' | 'fft'): boolean => {
+    if (target === 'overview') return viewMode === 'rec';
     if (target === 'fft') {
-      return viewMode === 'fft' || viewMode === 'split' || (viewMode === 'roll' && rollShowFft);
+      return viewMode === 'fft' || viewMode === 'split' || (viewMode === 'roll' && rollShowFft) || (viewMode === 'rec' && recShowFft);
     }
     return viewMode !== 'fft';
   };
@@ -1845,6 +2360,11 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   const clientXToPlotFrac = (clientX: number, rect: DOMRect): number => {
     const plotW = Math.max(1, rect.width - 66 - curPadR);
     return Math.max(0, Math.min(1, (clientX - rect.left - 66) / plotW));
+  };
+
+  const setActiveWaveZoom = (next: { start: number; end: number } | ((prev: { start: number; end: number }) => { start: number; end: number })) => {
+    if (viewMode === 'rec') onChangeRecZoom(next);
+    else setZoom(next);
   };
 
   const commitOrClearDrag = () => {
@@ -1870,7 +2390,8 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     }
     const next = { start: Math.max(0, s), end: Math.min(1, en) };
     if (d.target === 'fft') setFftZoom(next);
-    else setZoom(next);
+    else if (d.target === 'overview') onChangeRecZoom(next);
+    else setActiveWaveZoom(next);
   };
 
   const updateDragFromClientX = (clientX: number, rect: DOMRect) => {
@@ -1887,7 +2408,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       if (en > 1) { s -= en - 1; en = 1; }
       const next = { start: Math.max(0, s), end: Math.min(1, en) };
       if (d.target === 'fft') setFftZoom(next);
-      else setZoom(next);
+      else setActiveWaveZoom(next);
     } else {
       const curFrac = clientXToPlotFrac(clientX, rect);
       d.curFrac = curFrac;
@@ -1927,11 +2448,10 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     const rect = e.currentTarget.getBoundingClientRect();
     const frac = clientXToPlotFrac(e.clientX, rect);
     const factor = e.deltaY < 0 ? 0.68 : 1.45;
-    const targetFft = isFftTarget(e.clientY, rect);
-    const target: 'wave' | 'fft' = targetFft ? 'fft' : 'wave';
-    if (!canZoomTarget(target)) return;
-    const minSpan = targetFft ? fftMinSpan : waveMinSpan;
-    const setter = targetFft ? setFftZoom : setZoom;
+    const target = resolveDragTarget(e.clientY, rect);
+    if (!canZoomTarget(target) || target === 'overview') return;
+    const minSpan = target === 'fft' ? fftMinSpan : waveMinSpan;
+    const setter = target === 'fft' ? setFftZoom : viewMode === 'rec' ? onChangeRecZoom : setZoom;
     setter((z) => {
       const span = z.end - z.start;
       const nextSpan = Math.max(minSpan, Math.min(1, span * factor));
@@ -1947,11 +2467,11 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   const handleMouseDown: React.MouseEventHandler<HTMLCanvasElement> = (e) => {
     if (e.button !== 0 && e.button !== 1) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const targetFft = isFftTarget(e.clientY, rect);
-    const target: 'wave' | 'fft' = targetFft ? 'fft' : 'wave';
+    const target = resolveDragTarget(e.clientY, rect);
     if (!canZoomTarget(target)) return;
     e.preventDefault();
-    const mode: 'select' | 'pan' = e.button === 1 || e.shiftKey ? 'pan' : 'select';
+    const mode: 'select' | 'pan' =
+      target === 'overview' ? 'select' : e.button === 1 || e.shiftKey ? 'pan' : 'select';
     const frac = clientXToPlotFrac(e.clientX, rect);
     dragRef.current = {
       mode,
@@ -1960,7 +2480,14 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       startFrac: frac,
       curFrac: frac,
       movedPx: 0,
-      startZoom: targetFft ? fftZoom : zoom,
+      startZoom:
+        target === 'overview'
+          ? { start: 0, end: 1 }
+          : target === 'fft'
+            ? fftZoom
+            : viewMode === 'rec'
+              ? recZoom
+              : zoom,
     };
     if (mode === 'pan') {
       setIsPanning(true);
@@ -1986,7 +2513,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   const zoomStep = (factor: number) => {
     const targetFft = viewMode === 'fft';
     const minSpan = targetFft ? fftMinSpan : waveMinSpan;
-    const setter = targetFft ? setFftZoom : setZoom;
+    const setter = targetFft ? setFftZoom : viewMode === 'rec' ? onChangeRecZoom : setZoom;
     setter((z) => {
       const mid = (z.start + z.end) / 2;
       const nextSpan = Math.max(minSpan, Math.min(1, (z.end - z.start) * factor));
@@ -1997,7 +2524,8 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   };
 
   const resetAllZoom = () => {
-    setZoom({ start: 0, end: 1 });
+    if (viewMode === 'rec') onChangeRecZoom({ start: 0, end: 1 });
+    else setZoom({ start: 0, end: 1 });
     setFftZoom({ start: 0, end: 1 });
   };
 
@@ -2010,17 +2538,47 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
               ? 'REALTIME WAVEFORM'
               : viewMode === 'fft'
                 ? 'FFT SPECTRUM'
-                : viewMode === 'roll'
-                  ? rollSubMode === 'trend'
-                    ? rollShowFft
-                      ? 'ROLLING STRIP-CHART + LIVE FFT'
-                      : 'ROLLING STRIP-CHART'
-                    : rollShowFft
-                      ? 'ROLLING WAVEFORM + LIVE FFT'
-                      : 'ROLLING WAVEFORM TAPE'
-                  : 'WAVEFORM + FFT SPECTRUM'}
+                : viewMode === 'rec'
+                  ? recShowFft
+                    ? 'LONG-DURATION RECORDER + FFT'
+                    : 'LONG-DURATION RECORDER'
+                  : viewMode === 'roll'
+                    ? rollSubMode === 'trend'
+                      ? rollShowFft
+                        ? 'ROLLING STRIP-CHART + LIVE FFT'
+                        : 'ROLLING STRIP-CHART'
+                      : rollShowFft
+                        ? 'ROLLING WAVEFORM + LIVE FFT'
+                        : 'ROLLING WAVEFORM TAPE'
+                    : 'WAVEFORM + FFT SPECTRUM'}
           </span>
-          {viewMode === 'roll' ? (
+          {viewMode === 'rec' ? (
+            <>
+              <span
+                className={`gap-pill ${recTotalDrops > 0 ? 'alert' : liveRunning ? 'ok' : ''}`}
+                title={
+                  recTotalDrops > 0
+                    ? `${recTotalDrops.toLocaleString()} dropped sample(s) across ${recGapEvents} event(s)`
+                    : liveRunning
+                      ? 'Gapless raw recording in progress (4 bytes/pair Uint16 slabs)'
+                      : 'Recorder idle'
+                }
+              >
+                {recTotalDrops > 0
+                  ? `⚠ GAP: ${recTotalDrops.toLocaleString()} DROPS`
+                  : liveRunning
+                    ? '● RECORDING · 0 DROPS'
+                    : recWave && recWave.length > 0
+                      ? '■ RECORDED · 0 DROPS'
+                      : 'READY'}
+              </span>
+              <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 400, opacity: 0.85 }}>
+                {recWave && recWave.length > 0
+                  ? `${formatDurationSec(recWave.durationSec)} · ${(recWave.bytesUsed / 1048576).toFixed(1)}/${recBudgetMb} MB · ${(recWave.sampleRateHz / 1000).toFixed(0)} kSPS`
+                  : `Budget ${recBudgetMb >= 1024 ? `${recBudgetMb / 1024} GB` : `${recBudgetMb} MB`}`}
+              </span>
+            </>
+          ) : viewMode === 'roll' ? (
             <>
               <span
                 className={`gap-pill ${streamTotalDrops > 0 ? 'alert' : streamGapless ? 'ok' : ''}`}
@@ -2064,30 +2622,113 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
             className={`btn ${liveRunning ? 'btn-stop' : 'btn-run'}`}
             disabled={!connected}
             onClick={onToggleLive}
-            title="Start or stop continuous capture loop (Space)"
+            title={
+              viewMode === 'rec'
+                ? 'Start or stop long-duration raw waveform recording (Space)'
+                : 'Start or stop continuous capture loop (Space)'
+            }
           >
-            {liveRunning ? '■ STOP' : '● LIVE'}
+            {liveRunning ? '■ STOP' : viewMode === 'rec' ? '● REC' : '● LIVE'}
           </button>
-          <button
-            className="btn"
-            disabled={!connected || busy}
-            onClick={onSingleCapture}
-            title="Acquire one capture block (S)"
-          >
-            SINGLE
-          </button>
+          {viewMode !== 'rec' && (
+            <button
+              className="btn"
+              disabled={!connected || busy}
+              onClick={onSingleCapture}
+              title="Acquire one capture block (S)"
+            >
+              SINGLE
+            </button>
+          )}
 
           <div className="seg-group" role="group" aria-label="Graph view">
-            {(['time', 'fft', 'split', 'roll'] as GraphViewMode[]).map((m) => (
+            {(['time', 'fft', 'split', 'roll', 'rec'] as GraphViewMode[]).map((m) => (
               <button
                 key={m}
                 className={`seg-btn ${viewMode === m ? 'active' : ''}`}
                 onClick={() => onSetViewMode(m)}
+                title={m === 'rec' ? 'Dedicated long-duration raw waveform & trend recorder (minutes to hours)' : undefined}
               >
                 {m.toUpperCase()}
               </button>
             ))}
           </div>
+
+          {viewMode === 'rec' && (
+            <>
+              <div className="seg-group" role="group" aria-label="Recorder RAM budget and full policy">
+                <select
+                  className="seg-select"
+                  value={recBudgetMb}
+                  onChange={(e) => setRecBudgetMb(Number(e.target.value) as WaveBudgetMb)}
+                  title="Maximum browser RAM allocated to raw 16-bit waveform slabs (4 bytes/sample pair)"
+                  aria-label="Recorder RAM budget"
+                >
+                  {WAVE_BUDGET_MB_OPTIONS.map((mb) => {
+                    const estRate = recWave?.sampleRateHz || fsHz || 80000;
+                    const estSec = (mb * 1048576) / 4 / Math.max(1000, estRate);
+                    const estStr =
+                      estSec >= 3600
+                        ? `${(estSec / 3600).toFixed(1)}h`
+                        : `${(estSec / 60).toFixed(1)}m`;
+                    return (
+                      <option key={mb} value={mb}>
+                        {mb >= 1024 ? `${mb / 1024} GB` : `${mb} MB`} (~{estStr})
+                      </option>
+                    );
+                  })}
+                </select>
+                <button
+                  className={`seg-btn ${!recStopWhenFull ? 'active' : ''}`}
+                  onClick={() => setRecStopWhenFull((v) => !v)}
+                  title={
+                    recStopWhenFull
+                      ? 'Stop automatically when RAM budget is full (click to switch to circular RING overwrite)'
+                      : 'Circular RING: overwrites oldest 1 MB slab when RAM budget is full (click to switch to STOP FULL)'
+                  }
+                >
+                  {recStopWhenFull ? 'STOP FULL' : 'RING'}
+                </button>
+              </div>
+              <div className="seg-group" role="group" aria-label="Recorder trend interval and cycle lock">
+                <select
+                  className="seg-select"
+                  value={trendIntervalMs}
+                  onChange={(e) => setTrendIntervalMs(Number(e.target.value) as TrendIntervalMs)}
+                  title="Overview trend aggregation interval"
+                  aria-label="Overview trend interval"
+                >
+                  {TREND_INTERVALS_MS.map((ms) => (
+                    <option key={ms} value={ms}>
+                      {ms >= 1000 ? `${ms / 1000}s` : `${ms}ms`}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  className={`seg-btn ${trendCycleLock ? 'active' : ''}`}
+                  onClick={() => setTrendCycleLock((v) => !v)}
+                  title="Cycle-lock overview trend to full AC voltage cycles"
+                >
+                  {trendCycleLock ? 'CYC LOCK' : 'FIXED'}
+                </button>
+              </div>
+              <button
+                className={`btn ${recShowFft ? 'btn-active' : ''}`}
+                onClick={() => setRecShowFft((v) => !v)}
+                title="Toggle FFT spectrum pane below recorded raw waveform"
+              >
+                +FFT
+              </button>
+              <button
+                className="btn"
+                onClick={onClearRec}
+                disabled={!recWave || recWave.length === 0}
+                title="Clear recorded buffer and free browser RAM"
+              >
+                CLR
+              </button>
+            </>
+          )}
 
           {viewMode === 'roll' && (
             <>
@@ -2285,9 +2926,9 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
               ⚙
             </button>
           </div>
-          {(viewMode === 'fft' || viewMode === 'split' || (viewMode === 'roll' && rollShowFft)) && (
+          {(viewMode === 'fft' || viewMode === 'split' || (viewMode === 'roll' && rollShowFft) || (viewMode === 'rec' && recShowFft)) && (
             <>
-              {(viewMode === 'fft' || viewMode === 'split' || (viewMode === 'roll' && rollSubMode === 'wave')) && (
+              {(viewMode === 'fft' || viewMode === 'split' || viewMode === 'rec' || (viewMode === 'roll' && rollSubMode === 'wave')) && (
                 <div className="seg-group" role="group" aria-label="FFT source window">
                   <button
                     className={`seg-btn ${fftScope === 'viewport' ? 'active' : ''}`}
@@ -2300,12 +2941,12 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
                     className={`seg-btn ${fftScope === 'buffer' ? 'active' : ''}`}
                     onClick={() => setFftScope('buffer')}
                     title={
-                      viewMode === 'roll'
-                        ? 'Compute FFT over the latest tail of the rolling buffer'
+                      viewMode === 'roll' || viewMode === 'rec'
+                        ? 'Compute FFT over the latest tail of the recorded buffer'
                         : 'Compute FFT over the full capture buffer'
                     }
                   >
-                    {viewMode === 'roll' ? 'TAIL' : 'BUF'}
+                    {viewMode === 'roll' || viewMode === 'rec' ? 'TAIL' : 'BUF'}
                   </button>
                 </div>
               )}
@@ -2319,9 +2960,21 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
           <button className="btn" onClick={resetAllZoom} title="Reset X zoom to 100%">100%</button>
           <button
             className="btn"
-            disabled={viewMode === 'roll' ? rollHistory.length === 0 : !dataset}
+            disabled={
+              viewMode === 'rec'
+                ? (!recWave || recWave.length === 0) && recHistory.length === 0
+                : viewMode === 'roll'
+                  ? rollHistory.length === 0
+                  : !dataset
+            }
             onClick={onExportCsv}
-            title={viewMode === 'roll' ? 'Download rolling history CSV' : 'Download waveform CSV'}
+            title={
+              viewMode === 'rec'
+                ? 'Download zoomed raw waveform CSV (≤250k pts) or full overview trend CSV'
+                : viewMode === 'roll'
+                  ? 'Download rolling history CSV'
+                  : 'Download waveform CSV'
+            }
           >
             CSV
           </button>
@@ -2344,7 +2997,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
             onDoubleClick={resetAllZoom}
           />
 
-          {!dataset && (
+          {((viewMode !== 'rec' && !dataset) || (viewMode === 'rec' && (!recWave || recWave.length < 2))) && (
             <div
               style={{
                 position: 'absolute',
@@ -2365,24 +3018,36 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
                   borderRadius: 5,
                   padding: '16px 22px',
                   textAlign: 'center',
-                  maxWidth: 420,
+                  maxWidth: 440,
                   boxShadow: 'var(--shadow-menu)',
                 }}
               >
                 <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 6 }}>
-                  {connected ? 'Ready to Capture' : 'Connect a SigCap REV A Instrument'}
+                  {!connected
+                    ? 'Connect a SigCap REV A Instrument'
+                    : viewMode === 'rec'
+                      ? 'Long-Duration Raw Waveform Recorder'
+                      : 'Ready to Capture'}
                 </div>
                 <p className="hint" style={{ marginBottom: 14 }}>
-                  {connected
-                    ? 'Click LIVE for continuous oscilloscope updates or SINGLE to capture a high-speed block.'
-                    : 'Plug in via USB-C (WebSerial) to capture or provision Wi-Fi, connect over Local Network HTTP, or try Demo mode.'}
+                  {!connected
+                    ? 'Plug in via USB-C (WebSerial) to capture or provision Wi-Fi, connect over Local Network HTTP, or try Demo mode.'
+                    : viewMode === 'rec'
+                      ? `Stores compact 16-bit raw ADC slabs (4 B/pair) up to ${recBudgetMb >= 1024 ? `${recBudgetMb / 1024} GB` : `${recBudgetMb} MB`} in browser RAM — separate from Scope mode. View full-duration trend on top and drag anywhere to inspect raw samples below.`
+                      : 'Click LIVE for continuous oscilloscope updates or SINGLE to capture a high-speed block.'}
                 </p>
                 <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
                   {connected ? (
-                    <>
-                      <button className="btn btn-lg btn-run" onClick={onToggleLive}>● Start Live Sweep</button>
-                      <button className="btn btn-lg" onClick={onSingleCapture}>Single Capture</button>
-                    </>
+                    viewMode === 'rec' ? (
+                      <button className="btn btn-lg btn-run" onClick={onToggleLive}>
+                        ● Start Long Recording ({recBudgetMb >= 1024 ? `${recBudgetMb / 1024} GB` : `${recBudgetMb} MB`})
+                      </button>
+                    ) : (
+                      <>
+                        <button className="btn btn-lg btn-run" onClick={onToggleLive}>● Start Live Sweep</button>
+                        <button className="btn btn-lg" onClick={onSingleCapture}>Single Capture</button>
+                      </>
+                    )
                   ) : (
                     <>
                       <button className="btn btn-lg btn-primary" onClick={onOpenConnect}>Connect USB / Network…</button>
@@ -2398,11 +3063,15 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         <div className="graph-statusbar">
           <span>{cursorInfo}</span>
           <span>
-            {viewMode === 'roll'
-              ? `${rollHz > 0 ? `${rollHz.toFixed(1)} chk/s` : 'Idle'} · ${rollHistory.length} pts · Drops ${streamTotalDrops.toLocaleString()}${dataset ? ` · ${(fsHz * 4 / 1024).toFixed(0)} KiB/s` : ''}`
-              : dataset
-                ? `Transfer ${dataset.transferMs.toFixed(0)} ms · Dropped ${dataset.header.droppedSamples} · CRC 0x${dataset.header.payloadCrc32.toString(16).toUpperCase().padStart(8, '0')}`
-                : 'SigCap REV A · Dual ADS8681W 16-bit SAR'}
+            {viewMode === 'rec'
+              ? recWave && recWave.length > 0
+                ? `${liveRunning ? 'REC' : 'STOPPED'} · ${formatDurationSec(recWave.durationSec)} · ${(recWave.bytesUsed / 1048576).toFixed(1)}/${recBudgetMb} MB · ${recWave.length.toLocaleString()} raw pts · Drops ${recTotalDrops.toLocaleString()}`
+                : `Recorder idle · Budget ${recBudgetMb >= 1024 ? `${recBudgetMb / 1024} GB` : `${recBudgetMb} MB`} (${recStopWhenFull ? 'Stop when full' : 'Circular ring'})`
+              : viewMode === 'roll'
+                ? `${rollHz > 0 ? `${rollHz.toFixed(1)} chk/s` : 'Idle'} · ${rollHistory.length} pts · Drops ${streamTotalDrops.toLocaleString()}${dataset ? ` · ${(fsHz * 4 / 1024).toFixed(0)} KiB/s` : ''}`
+                : dataset
+                  ? `Transfer ${dataset.transferMs.toFixed(0)} ms · Dropped ${dataset.header.droppedSamples} · CRC 0x${dataset.header.payloadCrc32.toString(16).toUpperCase().padStart(8, '0')}`
+                  : 'SigCap REV A · Dual ADS8681W 16-bit SAR'}
           </span>
         </div>
       </div>
