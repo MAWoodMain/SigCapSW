@@ -16,6 +16,7 @@ interface BottomDockProps {
   liveIntervalMs: number;
   onChangeCaptureOpts: (next: CaptureOptions) => void;
   onChangeLiveInterval: (ms: number) => void;
+  onResetCaptureDefaults: () => void;
   transportKind: TransportKind;
   status: DeviceStatus | null;
   adcRegs: AdcRegsResponse | null;
@@ -36,6 +37,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   liveIntervalMs,
   onChangeCaptureOpts,
   onChangeLiveInterval,
+  onResetCaptureDefaults,
   transportKind,
   status,
   adcRegs,
@@ -234,6 +236,13 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               </div>
 
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  className="btn"
+                  onClick={onResetCaptureDefaults}
+                  title="Restore default capture & rolling view settings (80 kSPS, 2× Auto OSR, ROLL WAVE + FFT)"
+                >
+                  ↺ Capture Defaults
+                </button>
                 <button className="btn" disabled={transportKind === 'disconnected'} onClick={onOpenWifi}>
                   Wi-Fi Setup…
                 </button>

@@ -17,8 +17,22 @@ import {
   resolveActiveFilterFreqs,
 } from '../lib/dsp';
 import { ROLL_WAVE_WINDOWS_MS, RollWaveSnapshot, RollWaveWindowMs } from '../lib/rollRing';
+import { StoredRollSubMode, StoredRollTrendSec } from '../lib/storage';
 import { CaptureDataset, RollPoint, SoftFilterConfig } from '../lib/types';
 import { GraphViewMode } from './TopMenuBar';
+
+export interface GraphDisplayPrefs {
+  showV: boolean;
+  showI: boolean;
+  showP: boolean;
+  rollShowP: boolean;
+  rollShowF: boolean;
+  rollShowFft: boolean;
+  rollSubMode: StoredRollSubMode;
+  rollWindowSec: StoredRollTrendSec;
+  rollWaveWindowMs: RollWaveWindowMs;
+  fftLog: boolean;
+}
 
 interface WaveformGraphProps {
   dataset: CaptureDataset | null;
@@ -29,6 +43,8 @@ interface WaveformGraphProps {
   streamTotalDrops: number;
   streamGapEvents: number;
   filterCfg: SoftFilterConfig;
+  graphPrefs: GraphDisplayPrefs;
+  onPatchGraphPrefs: (patch: Partial<GraphDisplayPrefs>) => void;
   yScaleMode: YScaleMode;
   manualY: ManualYBounds;
   connected: boolean;
@@ -80,6 +96,8 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   streamTotalDrops,
   streamGapEvents,
   filterCfg,
+  graphPrefs,
+  onPatchGraphPrefs,
   yScaleMode,
   manualY,
   connected,
@@ -107,17 +125,30 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
 
-  const [showV, setShowV] = useState(true);
-  const [showI, setShowI] = useState(true);
-  const [showP, setShowP] = useState(false);
-  const [rollShowP, setRollShowP] = useState(true);
-  const [rollShowF, setRollShowF] = useState(false);
-  const [rollShowFft, setRollShowFft] = useState(true);
-  const [rollSubMode, setRollSubMode] = useState<'trend' | 'wave'>('trend');
-  const [rollWindowSec, setRollWindowSec] = useState<10 | 30 | 60 | 300>(30);
-  const [rollWaveWindowMs, setRollWaveWindowMs] = useState<RollWaveWindowMs>(250);
+  const {
+    showV,
+    showI,
+    showP,
+    rollShowP,
+    rollShowF,
+    rollShowFft,
+    rollSubMode,
+    rollWindowSec,
+    rollWaveWindowMs,
+    fftLog,
+  } = graphPrefs;
+  const setShowV = (fn: (v: boolean) => boolean) => onPatchGraphPrefs({ showV: fn(showV) });
+  const setShowI = (fn: (v: boolean) => boolean) => onPatchGraphPrefs({ showI: fn(showI) });
+  const setShowP = (fn: (v: boolean) => boolean) => onPatchGraphPrefs({ showP: fn(showP) });
+  const setRollShowP = (fn: (v: boolean) => boolean) => onPatchGraphPrefs({ rollShowP: fn(rollShowP) });
+  const setRollShowF = (fn: (v: boolean) => boolean) => onPatchGraphPrefs({ rollShowF: fn(rollShowF) });
+  const setRollShowFft = (fn: (v: boolean) => boolean) => onPatchGraphPrefs({ rollShowFft: fn(rollShowFft) });
+  const setRollSubMode = (v: StoredRollSubMode) => onPatchGraphPrefs({ rollSubMode: v });
+  const setRollWindowSec = (v: StoredRollTrendSec) => onPatchGraphPrefs({ rollWindowSec: v });
+  const setRollWaveWindowMs = (v: RollWaveWindowMs) => onPatchGraphPrefs({ rollWaveWindowMs: v });
+  const setFftLog = (fn: (v: boolean) => boolean) => onPatchGraphPrefs({ fftLog: fn(fftLog) });
+
   const [rollClockMs, setRollClockMs] = useState<number>(() => Date.now());
-  const [fftLog, setFftLog] = useState(true);
   const [zoom, setZoom] = useState<{ start: number; end: number }>({ start: 0, end: 1 });
   const [fftZoom, setFftZoom] = useState<{ start: number; end: number }>({ start: 0, end: 1 });
   const [hover, setHover] = useState<{ xFrac: number; yFrac: number } | null>(null);

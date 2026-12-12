@@ -3,8 +3,8 @@ import { BottomDock } from './components/BottomDock';
 import { Modals } from './components/Modals';
 import { TelemetryStrip } from './components/TelemetryStrip';
 import { GraphViewMode, ModalId, TopMenuBar } from './components/TopMenuBar';
-import { WaveformGraph } from './components/WaveformGraph';
-import { DEFAULT_MANUAL_Y, ManualYBounds, YScaleMode } from './lib/axis';
+import { GraphDisplayPrefs, WaveformGraph } from './components/WaveformGraph';
+import { ManualYBounds, YScaleMode } from './lib/axis';
 import { datasetToCsv, rollHistoryToCsv } from './lib/binary';
 import {
   applySoftFilter,
@@ -14,6 +14,13 @@ import {
   MainsFreqTracker,
 } from './lib/dsp';
 import { RollWaveRing, RollWaveSnapshot } from './lib/rollRing';
+import {
+  DEFAULT_CAPTURE_OPTS,
+  DEFAULT_LIVE_INTERVAL_MS,
+  DEFAULT_WORKBENCH_PREFS,
+  loadPrefs,
+  savePrefs,
+} from './lib/storage';
 import {
   ContinuousStreamUnsupportedError,
   DemoTransport,
@@ -79,6 +86,7 @@ function nowTimeStr(): string {
 }
 
 export const App: React.FC = () => {
+  const initialPrefs = useMemo(() => loadPrefs(), []);
   const [transport, setTransport] = useState<SigCapTransport | null>(null);
   const transportRef = useRef<SigCapTransport | null>(null);
 
@@ -99,33 +107,48 @@ export const App: React.FC = () => {
   const recentPktTimesRef = useRef<number[]>([]);
   const lastCapLogMsRef = useRef<number>(0);
 
-  const [captureOpts, setCaptureOpts] = useState<CaptureOptions>({
-    count: 4096,
-    rate_hz: 80000,
-    mode: 'll',
-    sclk_hz: 26666667,
-    osr: 0,
-  });
+  const [captureOpts, setCaptureOpts] = useState<CaptureOptions>(() => ({ ...initialPrefs.captureOpts }));
   const captureOptsRef = useRef(captureOpts);
   captureOptsRef.current = captureOpts;
 
   const [liveRunning, setLiveRunning] = useState(false);
-  const [liveIntervalMs, setLiveIntervalMs] = useState(500);
+  const [liveIntervalMs, setLiveIntervalMs] = useState(initialPrefs.liveIntervalMs);
   const liveIntervalRef = useRef(liveIntervalMs);
   liveIntervalRef.current = liveIntervalMs;
   const [busyCapture, setBusyCapture] = useState(false);
   const capturingRef = useRef(false);
 
-  const [graphView, setGraphView] = useState<GraphViewMode>('split');
-  const [acCoupling, setAcCoupling] = useState(false);
-  const [adcMillivolts, setAdcMillivolts] = useState(false);
-  const [yScaleModeWave, setYScaleModeWave] = useState<YScaleMode>('sym');
-  const [yScaleModeRoll, setYScaleModeRoll] = useState<YScaleMode>('zero');
-  const [manualY, setManualY] = useState<ManualYBounds>({ ...DEFAULT_MANUAL_Y });
+  const [graphView, setGraphView] = useState<GraphViewMode>(initialPrefs.graphView);
+  const graphViewRef = useRef(graphView);
+  graphViewRef.current = graphView;
+  const [graphPrefs, setGraphPrefs] = useState<GraphDisplayPrefs>(() => ({
+    showV: initialPrefs.showV,
+    showI: initialPrefs.showI,
+    showP: initialPrefs.showP,
+    rollShowP: initialPrefs.rollShowP,
+    rollShowF: initialPrefs.rollShowF,
+    rollShowFft: initialPrefs.rollShowFft,
+    rollSubMode: initialPrefs.rollSubMode,
+    rollWindowSec: initialPrefs.rollWindowSec,
+    rollWaveWindowMs: initialPrefs.rollWaveWindowMs,
+    fftLog: initialPrefs.fftLog,
+  }));
+  const patchGraphPrefs = useCallback((patch: Partial<GraphDisplayPrefs>) => {
+    setGraphPrefs((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const [acCoupling, setAcCoupling] = useState(initialPrefs.acCoupling);
+  const [adcMillivolts, setAdcMillivolts] = useState(initialPrefs.adcMillivolts);
+  const [yScaleModeWave, setYScaleModeWave] = useState<YScaleMode>(initialPrefs.yScaleModeWave);
+  const [yScaleModeRoll, setYScaleModeRoll] = useState<YScaleMode>(initialPrefs.yScaleModeRoll);
+  const [manualY, setManualY] = useState<ManualYBounds>(() => ({ ...initialPrefs.manualY }));
   const [filterCfg, setFilterCfg] = useState<SoftFilterConfig>(loadFilterCfg);
   const filterCfgRef = useRef(filterCfg);
   filterCfgRef.current = filterCfg;
-  const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [dockCollapsed, setDockCollapsed] = useState(initialPrefs.dockCollapsed);
+  const [autoReconnect, setAutoReconnect] = useState(initialPrefs.autoReconnect);
+  const [lastNetworkHost, setLastNetworkHost] = useState<string | null>(initialPrefs.lastNetworkHost);
+  const [wasConnectedNetwork, setWasConnectedNetwork] = useState(initialPrefs.wasConnectedNetwork);
   const [activeModal, setActiveModal] = useState<ModalId>('none');
 
   const [theme, setTheme] = useState<'dark' | 'light'>(() =>
@@ -172,6 +195,48 @@ export const App: React.FC = () => {
     }
   }, [filterCfg]);
 
+  // Persist compact workbench preferences & auto-reconnect context across refreshes
+  useEffect(() => {
+    savePrefs({
+      captureOpts,
+      liveIntervalMs,
+      graphView,
+      rollSubMode: graphPrefs.rollSubMode,
+      rollWindowSec: graphPrefs.rollWindowSec,
+      rollWaveWindowMs: graphPrefs.rollWaveWindowMs,
+      rollShowFft: graphPrefs.rollShowFft,
+      rollShowP: graphPrefs.rollShowP,
+      rollShowF: graphPrefs.rollShowF,
+      showV: graphPrefs.showV,
+      showI: graphPrefs.showI,
+      showP: graphPrefs.showP,
+      fftLog: graphPrefs.fftLog,
+      acCoupling,
+      adcMillivolts,
+      yScaleModeWave,
+      yScaleModeRoll,
+      manualY,
+      dockCollapsed,
+      autoReconnect,
+      lastNetworkHost,
+      wasConnectedNetwork,
+    });
+  }, [
+    captureOpts,
+    liveIntervalMs,
+    graphView,
+    graphPrefs,
+    acCoupling,
+    adcMillivolts,
+    yScaleModeWave,
+    yScaleModeRoll,
+    manualY,
+    dockCollapsed,
+    autoReconnect,
+    lastNetworkHost,
+    wasConnectedNetwork,
+  ]);
+
   // Derived filtered dataset (raw `dataset` stays untouched so toggling FLT works live on frozen captures)
   const displayDataset = useMemo(
     () => (dataset ? applySoftFilter(dataset, filterCfg) : null),
@@ -209,7 +274,10 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  const disconnect = useCallback(async () => {
+  const disconnect = useCallback(async (userInitiated = false) => {
+    if (userInitiated) {
+      setWasConnectedNetwork(false);
+    }
     setLiveRunning(false);
     const cur = transportRef.current;
     transportRef.current = null;
@@ -383,7 +451,7 @@ export const App: React.FC = () => {
 
   const connectUsb = useCallback(
     async (allPorts: boolean) => {
-      await disconnect();
+      await disconnect(true);
       const t = await WebSerialTransport.connect({
         allPorts,
         onLine: (line) => {
@@ -410,19 +478,45 @@ export const App: React.FC = () => {
 
   const connectNetwork = useCallback(
     async (host: string) => {
-      await disconnect();
+      await disconnect(false);
+      const cleaned = host.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
       const t = await HttpNetworkTransport.connect(host);
       transportRef.current = t;
       setTransport(t);
-      rememberHost(host);
+      rememberHost(cleaned);
+      setLastNetworkHost(cleaned);
+      setWasConnectedNetwork(true);
       const { s } = await refreshDeviceState(t);
-      addLog('NET', 'ok', 'CONNECTED', `${t.label} · ${s.board} ${s.rev} v${s.fw_version} (${s.wifi.ip || host})`);
+      addLog('NET', 'ok', 'CONNECTED', `${t.label} · ${s.board} ${s.rev} v${s.fw_version} (${s.wifi.ip || cleaned})`);
+      if (graphViewRef.current === 'roll') {
+        setLiveRunning(true);
+      }
     },
     [addLog, disconnect, refreshDeviceState, rememberHost],
   );
 
+  // Auto-reconnect to the last Network device on page load (USB requires a browser user gesture)
+  const autoConnectTriedRef = useRef(false);
+  useEffect(() => {
+    if (autoConnectTriedRef.current) return;
+    autoConnectTriedRef.current = true;
+    if (!initialPrefs.autoReconnect || !initialPrefs.wasConnectedNetwork || !initialPrefs.lastNetworkHost) {
+      return;
+    }
+    const targetHost = initialPrefs.lastNetworkHost;
+    addLog('SYS', 'info', 'AUTO_CONNECT', `Auto-reconnecting to ${targetHost}…`);
+    void connectNetwork(targetHost).catch((err) => {
+      addLog(
+        'SYS',
+        'warn',
+        'AUTO_CONNECT',
+        `Auto-reconnect to ${targetHost} failed (${err instanceof Error ? err.message : String(err)})`,
+      );
+    });
+  }, [addLog, connectNetwork, initialPrefs]);
+
   const startDemo = useCallback(async () => {
-    await disconnect();
+    await disconnect(true);
     const t = new DemoTransport();
     transportRef.current = t;
     setTransport(t);
@@ -608,6 +702,29 @@ export const App: React.FC = () => {
     recentPktTimesRef.current = [];
   }, []);
 
+  const handleResetCaptureDefaults = useCallback(() => {
+    setCaptureOpts({ ...DEFAULT_CAPTURE_OPTS });
+    setLiveIntervalMs(DEFAULT_LIVE_INTERVAL_MS);
+    setGraphView(DEFAULT_WORKBENCH_PREFS.graphView);
+    setGraphPrefs({
+      showV: DEFAULT_WORKBENCH_PREFS.showV,
+      showI: DEFAULT_WORKBENCH_PREFS.showI,
+      showP: DEFAULT_WORKBENCH_PREFS.showP,
+      rollShowP: DEFAULT_WORKBENCH_PREFS.rollShowP,
+      rollShowF: DEFAULT_WORKBENCH_PREFS.rollShowF,
+      rollShowFft: DEFAULT_WORKBENCH_PREFS.rollShowFft,
+      rollSubMode: DEFAULT_WORKBENCH_PREFS.rollSubMode,
+      rollWindowSec: DEFAULT_WORKBENCH_PREFS.rollWindowSec,
+      rollWaveWindowMs: DEFAULT_WORKBENCH_PREFS.rollWaveWindowMs,
+      fftLog: DEFAULT_WORKBENCH_PREFS.fftLog,
+    });
+    setAcCoupling(DEFAULT_WORKBENCH_PREFS.acCoupling);
+    setAdcMillivolts(DEFAULT_WORKBENCH_PREFS.adcMillivolts);
+    setYScaleModeWave(DEFAULT_WORKBENCH_PREFS.yScaleModeWave);
+    setYScaleModeRoll(DEFAULT_WORKBENCH_PREFS.yScaleModeRoll);
+    addLog('SYS', 'info', 'DEFAULTS', 'Restored default capture & rolling view settings (80 kSPS · 2× Auto OSR · ROLL WAVE + FFT)');
+  }, [addLog]);
+
   const handleApplyPreset = useCallback(
     (
       preset: Partial<CaptureOptions>,
@@ -708,11 +825,12 @@ export const App: React.FC = () => {
         dockCollapsed={dockCollapsed}
         hasDataset={dataset !== null || rollHistory.length > 0}
         onOpenModal={setActiveModal}
-        onDisconnect={() => void disconnect()}
+        onDisconnect={() => void disconnect(true)}
         onStartDemo={() => void startDemo()}
         onToggleLive={() => setLiveRunning((r) => !r)}
         onSingleCapture={() => void triggerSingleCapture()}
         onApplyPreset={handleApplyPreset}
+        onResetCaptureDefaults={handleResetCaptureDefaults}
         onExportCsv={handleExportCsv}
         onSetGraphView={handleSetGraphView}
         onToggleAc={() => setAcCoupling((v) => !v)}
@@ -750,6 +868,8 @@ export const App: React.FC = () => {
           streamTotalDrops={streamTotalDrops}
           streamGapEvents={streamGapEvents}
           filterCfg={filterCfg}
+          graphPrefs={graphPrefs}
+          onPatchGraphPrefs={patchGraphPrefs}
           yScaleMode={activeYScaleMode}
           manualY={manualY}
           connected={transport !== null}
@@ -784,6 +904,7 @@ export const App: React.FC = () => {
           liveIntervalMs={liveIntervalMs}
           onChangeCaptureOpts={setCaptureOpts}
           onChangeLiveInterval={setLiveIntervalMs}
+          onResetCaptureDefaults={handleResetCaptureDefaults}
           transportKind={transportKind}
           status={status}
           adcRegs={adcRegs}
@@ -813,10 +934,12 @@ export const App: React.FC = () => {
         onChangeYScaleMode={(m) => handleSetYScaleMode(m)}
         onChangeManualY={setManualY}
         recentHosts={recentHosts}
+        autoReconnect={autoReconnect}
+        onChangeAutoReconnect={setAutoReconnect}
         onConnectUsb={connectUsb}
         onConnectNetwork={connectNetwork}
         onStartDemo={startDemo}
-        onDisconnect={disconnect}
+        onDisconnect={() => disconnect(true)}
         onStatusUpdated={setStatus}
         onWifiUpdated={handleWifiUpdated}
         onAdcUpdated={setAdcRegs}

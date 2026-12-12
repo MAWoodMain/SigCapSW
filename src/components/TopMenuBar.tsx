@@ -24,6 +24,7 @@ interface TopMenuBarProps {
   onToggleLive: () => void;
   onSingleCapture: () => void;
   onApplyPreset: (preset: Partial<CaptureOptions>, opts?: { liveIntervalMs?: number; viewMode?: GraphViewMode; startLive?: boolean }) => void;
+  onResetCaptureDefaults: () => void;
   onExportCsv: () => void;
   onSetGraphView: (v: GraphViewMode) => void;
   onToggleAc: () => void;
@@ -56,6 +57,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
   onToggleLive,
   onSingleCapture,
   onApplyPreset,
+  onResetCaptureDefaults,
   onExportCsv,
   onSetGraphView,
   onToggleAc,
@@ -208,6 +210,9 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                 <span>Max Burst (~428 kSPS)</span>
               </button>
               <div className="menu-sep" />
+              <button className="menu-item" onClick={act(onResetCaptureDefaults)}>
+                <span>Reset to Default Capture Settings</span>
+              </button>
               <button className="menu-item" disabled={!hasDataset} onClick={act(onExportCsv)}>
                 <span>Export Last Capture as CSV…</span>
               </button>

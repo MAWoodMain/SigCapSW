@@ -37,6 +37,8 @@ interface ModalsProps {
   onChangeYScaleMode: (m: YScaleMode) => void;
   onChangeManualY: (next: ManualYBounds) => void;
   recentHosts: string[];
+  autoReconnect: boolean;
+  onChangeAutoReconnect: (v: boolean) => void;
   onConnectUsb: (allPorts: boolean) => Promise<void>;
   onConnectNetwork: (host: string) => Promise<void>;
   onStartDemo: () => Promise<void>;
@@ -80,6 +82,8 @@ export const Modals: React.FC<ModalsProps> = ({
   onChangeYScaleMode,
   onChangeManualY,
   recentHosts,
+  autoReconnect,
+  onChangeAutoReconnect,
   onConnectUsb,
   onConnectNetwork,
   onStartDemo,
@@ -114,6 +118,8 @@ export const Modals: React.FC<ModalsProps> = ({
         <ConnectModal
           transportKind={transportKind}
           recentHosts={recentHosts}
+          autoReconnect={autoReconnect}
+          onChangeAutoReconnect={onChangeAutoReconnect}
           onConnectUsb={onConnectUsb}
           onConnectNetwork={onConnectNetwork}
           onStartDemo={onStartDemo}
@@ -189,6 +195,8 @@ export const Modals: React.FC<ModalsProps> = ({
 const ConnectModal: React.FC<{
   transportKind: TransportKind;
   recentHosts: string[];
+  autoReconnect: boolean;
+  onChangeAutoReconnect: (v: boolean) => void;
   onConnectUsb: (allPorts: boolean) => Promise<void>;
   onConnectNetwork: (host: string) => Promise<void>;
   onStartDemo: () => Promise<void>;
@@ -197,6 +205,8 @@ const ConnectModal: React.FC<{
 }> = ({
   transportKind,
   recentHosts,
+  autoReconnect,
+  onChangeAutoReconnect,
   onConnectUsb,
   onConnectNetwork,
   onStartDemo,
@@ -308,6 +318,24 @@ const ConnectModal: React.FC<{
                   </button>
                 ))}
               </div>
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  fontSize: 11.5,
+                  color: 'var(--text-secondary)',
+                  cursor: 'pointer',
+                  userSelect: 'none',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={autoReconnect}
+                  onChange={(e) => onChangeAutoReconnect(e.target.checked)}
+                />
+                Auto-reconnect to last Network device on page load
+              </label>
               <button
                 type="submit"
                 className="btn btn-primary btn-lg"

@@ -20,6 +20,7 @@ import {
   generateDemoDataset,
 } from './dsp';
 import { RollWaveRing } from './rollRing';
+import { DEFAULT_WORKBENCH_PREFS, sanitizePrefs } from './storage';
 import { DEFAULT_SOFT_FILTER } from './types';
 
 function makeSyntheticBinary(pairs: Array<[number, number]>, rateHz = 100000): Uint8Array {
@@ -362,5 +363,29 @@ describe('DSP metrics & FFT', () => {
     const mid = ring.copySlice(8, 6, false);
     expect(Array.from(mid.v)).toEqual([8, 9, 10, 11, 12, 13]);
     expect(ring.gapSampleIds).toEqual([10]);
+  });
+
+  it('sanitizes stored workbench preferences safely and defaults to ROLL view', () => {
+    const def = sanitizePrefs(null);
+    expect(def.graphView).toBe('roll');
+    expect(def.rollSubMode).toBe('wave');
+    expect(def.captureOpts.rate_hz).toBe(80000);
+    expect(def.autoReconnect).toBe(true);
+
+    const parsed = sanitizePrefs({
+      graphView: 'bogus',
+      rollWaveWindowMs: 5000,
+      captureOpts: { count: 16384, rate_hz: 20000, osr: 0 },
+      lastNetworkHost: ' 10.0.3.166 ',
+      wasConnectedNetwork: true,
+      autoReconnect: false,
+    });
+    expect(parsed.graphView).toBe(DEFAULT_WORKBENCH_PREFS.graphView);
+    expect(parsed.rollWaveWindowMs).toBe(5000);
+    expect(parsed.captureOpts.count).toBe(16384);
+    expect(parsed.captureOpts.rate_hz).toBe(20000);
+    expect(parsed.lastNetworkHost).toBe('10.0.3.166');
+    expect(parsed.wasConnectedNetwork).toBe(true);
+    expect(parsed.autoReconnect).toBe(false);
   });
 });
