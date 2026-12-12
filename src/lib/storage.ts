@@ -5,6 +5,7 @@ import { CaptureOptions } from './types';
 export type StoredGraphView = 'time' | 'fft' | 'split' | 'roll';
 export type StoredRollSubMode = 'trend' | 'wave';
 export type StoredRollTrendSec = 10 | 30 | 60 | 300;
+export type StoredFftScope = 'viewport' | 'buffer';
 
 export interface WorkbenchPrefs {
   captureOpts: CaptureOptions;
@@ -20,6 +21,7 @@ export interface WorkbenchPrefs {
   showI: boolean;
   showP: boolean;
   fftLog: boolean;
+  fftScope: StoredFftScope;
   acCoupling: boolean;
   adcMillivolts: boolean;
   yScaleModeWave: YScaleMode;
@@ -55,6 +57,7 @@ export const DEFAULT_WORKBENCH_PREFS: WorkbenchPrefs = {
   showI: true,
   showP: false,
   fftLog: true,
+  fftScope: 'viewport',
   acCoupling: false,
   adcMillivolts: false,
   yScaleModeWave: 'sym',
@@ -72,6 +75,7 @@ const VALID_VIEWS: StoredGraphView[] = ['time', 'fft', 'split', 'roll'];
 const VALID_SUBMODES: StoredRollSubMode[] = ['trend', 'wave'];
 const VALID_TREND_SECS: StoredRollTrendSec[] = [10, 30, 60, 300];
 const VALID_YMODES: YScaleMode[] = ['sym', 'zero', 'fit', 'lock'];
+const VALID_FFT_SCOPES: StoredFftScope[] = ['viewport', 'buffer'];
 
 function isFiniteNum(x: unknown): x is number {
   return typeof x === 'number' && Number.isFinite(x);
@@ -156,6 +160,9 @@ export function sanitizePrefs(raw: unknown): WorkbenchPrefs {
     showI: typeof r.showI === 'boolean' ? r.showI : def.showI,
     showP: typeof r.showP === 'boolean' ? r.showP : def.showP,
     fftLog: typeof r.fftLog === 'boolean' ? r.fftLog : def.fftLog,
+    fftScope: VALID_FFT_SCOPES.includes(r.fftScope as StoredFftScope)
+      ? (r.fftScope as StoredFftScope)
+      : def.fftScope,
     acCoupling: typeof r.acCoupling === 'boolean' ? r.acCoupling : def.acCoupling,
     adcMillivolts: typeof r.adcMillivolts === 'boolean' ? r.adcMillivolts : def.adcMillivolts,
     yScaleModeWave: VALID_YMODES.includes(r.yScaleModeWave as YScaleMode)

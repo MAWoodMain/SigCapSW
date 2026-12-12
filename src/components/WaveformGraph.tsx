@@ -17,7 +17,7 @@ import {
   resolveActiveFilterFreqs,
 } from '../lib/dsp';
 import { ROLL_WAVE_WINDOWS_MS, RollWaveSnapshot, RollWaveWindowMs } from '../lib/rollRing';
-import { StoredRollSubMode, StoredRollTrendSec } from '../lib/storage';
+import { StoredFftScope, StoredRollSubMode, StoredRollTrendSec } from '../lib/storage';
 import { CaptureDataset, RollPoint, SoftFilterConfig } from '../lib/types';
 import { GraphViewMode } from './TopMenuBar';
 
@@ -32,6 +32,7 @@ export interface GraphDisplayPrefs {
   rollWindowSec: StoredRollTrendSec;
   rollWaveWindowMs: RollWaveWindowMs;
   fftLog: boolean;
+  fftScope: StoredFftScope;
 }
 
 interface WaveformGraphProps {
@@ -140,6 +141,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     rollWindowSec,
     rollWaveWindowMs,
     fftLog,
+    fftScope,
   } = graphPrefs;
   const setShowV = (fn: (v: boolean) => boolean) => onPatchGraphPrefs({ showV: fn(showV) });
   const setShowI = (fn: (v: boolean) => boolean) => onPatchGraphPrefs({ showI: fn(showI) });
@@ -151,6 +153,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   const setRollWindowSec = (v: StoredRollTrendSec) => onPatchGraphPrefs({ rollWindowSec: v });
   const setRollWaveWindowMs = (v: RollWaveWindowMs) => onPatchGraphPrefs({ rollWaveWindowMs: v });
   const setFftLog = (fn: (v: boolean) => boolean) => onPatchGraphPrefs({ fftLog: fn(fftLog) });
+  const setFftScope = (v: StoredFftScope) => onPatchGraphPrefs({ fftScope: v });
 
   const [rollClockMs, setRollClockMs] = useState<number>(() => Date.now());
   const [fftZoom, setFftZoom] = useState<{ start: number; end: number }>({ start: 0, end: 1 });
@@ -232,15 +235,18 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     ? `1|${filterCfg.target}|${filterCfg.notchEnabled ? filterCfg.notchFreqHz : 0}|${filterCfg.notch2Enabled ? filterCfg.notch2FreqHz : 0}|${filterCfg.notchQ}|${filterCfg.autoAliasChopper ? 1 : 0}|${filterCfg.lpfEnabled ? filterCfg.lpfCutoffHz : 0}`
     : '0';
 
-  // Live FFT for FFT/SPLIT (from single dataset) OR ROLL + FFT (from raw tail of rollWave + on-the-fly FLT)
+  // Live FFT for FFT/SPLIT (from single dataset) OR ROLL + FFT (from rollWave viewport or tail + on-the-fly FLT)
   const rollFftCacheRef = useRef<{
     tMs: number;
     version: number;
+    sliceKey: string;
     adcMv: boolean;
     fKey: string;
     v: FftResult | null;
     i: FftResult | null;
-  }>({ tMs: 0, version: -1, adcMv: false, fKey: '', v: null, i: null });
+    sourceLabel: string;
+    emptyReason: string | null;
+  }>({ tMs: 0, version: -1, sliceKey: '', adcMv: false, fKey: '', v: null, i: null, sourceLabel: 'TAIL', emptyReason: null });
 
   // Cached filtered slice for ROLL WAVE so mouse-hover crosshair never recomputes filtfilt
   const rollWaveFiltCacheRef = useRef<{
@@ -253,42 +259,168 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     i: Float64Array;
   } | null>(null);
 
-  const { fftV, fftI, fftFsHz } = useMemo(() => {
+  const { fftV, fftI, fftFsHz, fftSourceLabel, fftEmptyReason } = useMemo(() => {
+    const largestPow2 = (len: number, maxN: number) => {
+      let n = 1;
+      const cap = Math.min(len, maxN);
+      while (n * 2 <= cap) n *= 2;
+      return n >= 16 ? n : 0;
+    };
+
     if (viewMode === 'time') {
-      return { fftV: null, fftI: null, fftFsHz: fsHz };
+      return { fftV: null, fftI: null, fftFsHz: fsHz, fftSourceLabel: 'VIEW', fftEmptyReason: null };
     }
+    const maxN = liveRunning ? 8192 : 65536;
+
     if (viewMode === 'roll') {
-      if (!rollShowFft || !rollWave || rollWave.length < 64) {
-        return { fftV: null, fftI: null, fftFsHz: rollWave?.sampleRateHz || fsHz };
+      if (!rollShowFft || !rollWave || rollWave.length < 16) {
+        return {
+          fftV: null,
+          fftI: null,
+          fftFsHz: rollWave?.sampleRateHz || fsHz,
+          fftSourceLabel: rollSubMode === 'wave' && fftScope === 'viewport' ? 'VIEW' : 'TAIL',
+          fftEmptyReason: null,
+        };
       }
+      const rFs = rollWave.sampleRateHz || fsHz;
+      const ring = rollWave.ring;
+      const ringLen = ring.length;
+      const useViewport = rollSubMode === 'wave' && fftScope === 'viewport';
+
+      let startLog = 0;
+      let count = ringLen;
+      if (useViewport) {
+        const targetWinPts = Math.max(2, Math.round((rFs * rollWaveWindowMs) / 1000));
+        const winLen = Math.min(ringLen, targetWinPts);
+        const winBase = ringLen - winLen;
+        const idx0 = Math.max(0, Math.floor(zoom.start * (winLen - 1)));
+        const idx1 = Math.min(winLen - 1, Math.max(idx0 + 1, Math.ceil(zoom.end * (winLen - 1))));
+        const visCount = idx1 - idx0 + 1;
+        const nFft = largestPow2(visCount, maxN);
+        if (nFft < 16) {
+          return {
+            fftV: null,
+            fftI: null,
+            fftFsHz: rFs,
+            fftSourceLabel: 'VIEW',
+            fftEmptyReason: 'Viewport too narrow for FFT (<16 samples)',
+          };
+        }
+        // Center the power-of-2 Hann window inside the zoomed viewport
+        startLog = winBase + idx0 + Math.floor((visCount - nFft) / 2);
+        count = nFft;
+      } else {
+        const nFft = largestPow2(ringLen, maxN);
+        if (nFft < 16) {
+          return { fftV: null, fftI: null, fftFsHz: rFs, fftSourceLabel: 'TAIL', fftEmptyReason: null };
+        }
+        startLog = ringLen - nFft;
+        count = nFft;
+      }
+
+      const sourceLabel = useViewport ? 'VIEW' : 'TAIL';
+      const sliceKey = `${sourceLabel}|${startLog}|${count}`;
       const cache = rollFftCacheRef.current;
       const now = performance.now();
+      const sliceChanged = cache.sliceKey !== sliceKey || cache.adcMv !== adcMillivolts || cache.fKey !== filterKey;
       const needRecompute =
         !cache.v ||
         !cache.i ||
-        cache.adcMv !== adcMillivolts ||
-        cache.fKey !== filterKey ||
+        sliceChanged ||
         (cache.version !== rollWave.version && (now - cache.tMs >= 80 || !liveRunning));
       if (!needRecompute) {
-        return { fftV: cache.v, fftI: cache.i, fftFsHz: rollWave.sampleRateHz || fsHz };
+        return {
+          fftV: cache.v,
+          fftI: cache.i,
+          fftFsHz: rFs,
+          fftSourceLabel: cache.sourceLabel,
+          fftEmptyReason: cache.emptyReason,
+        };
       }
-      const rFs = rollWave.sampleRateHz || fsHz;
-      const rawTail = rollWave.ring.copyTail(8192, adcMillivolts);
-      const { v: tailV, i: tailI } = applySoftFilterArrays(rawTail.v, rawTail.i, rFs, filterCfg);
-      const v = computeFft(tailV, rFs, 8192);
-      const i = computeFft(tailI, rFs, 8192);
-      rollFftCacheRef.current = { tMs: now, version: rollWave.version, adcMv: adcMillivolts, fKey: filterKey, v, i };
-      return { fftV: v, fftI: i, fftFsHz: rFs };
+
+      const padL = filterCfg.enabled ? Math.min(256, startLog) : 0;
+      const padR = filterCfg.enabled ? Math.min(256, ringLen - (startLog + count)) : 0;
+      const raw = ring.copySlice(startLog - padL, count + padL + padR, adcMillivolts);
+      let segV = raw.v;
+      let segI = raw.i;
+      if (filterCfg.enabled) {
+        const filt = applySoftFilterArrays(raw.v, raw.i, rFs, filterCfg);
+        segV = filt.v.subarray(padL, padL + count);
+        segI = filt.i.subarray(padL, padL + count);
+      }
+      const v = computeFft(segV, rFs, count);
+      const i = computeFft(segI, rFs, count);
+      rollFftCacheRef.current = {
+        tMs: now,
+        version: rollWave.version,
+        sliceKey,
+        adcMv: adcMillivolts,
+        fKey: filterKey,
+        v,
+        i,
+        sourceLabel,
+        emptyReason: null,
+      };
+      return { fftV: v, fftI: i, fftFsHz: rFs, fftSourceLabel: sourceLabel, fftEmptyReason: null };
     }
+
     if (!vSeries || !iSeries) {
-      return { fftV: null, fftI: null, fftFsHz: fsHz };
+      return { fftV: null, fftI: null, fftFsHz: fsHz, fftSourceLabel: fftScope === 'viewport' ? 'VIEW' : 'BUF', fftEmptyReason: null };
+    }
+
+    const n = vSeries.length;
+    if (fftScope === 'viewport') {
+      const idx0 = Math.max(0, Math.floor(zoom.start * (n - 1)));
+      const idx1 = Math.min(n - 1, Math.max(idx0 + 1, Math.ceil(zoom.end * (n - 1))));
+      const visCount = idx1 - idx0 + 1;
+      const nFft = largestPow2(visCount, maxN);
+      if (nFft < 16) {
+        return {
+          fftV: null,
+          fftI: null,
+          fftFsHz: fsHz,
+          fftSourceLabel: 'VIEW',
+          fftEmptyReason: 'Viewport too narrow for FFT (<16 samples)',
+        };
+      }
+      const off = idx0 + Math.floor((visCount - nFft) / 2);
+      return {
+        fftV: computeFft(vSeries.subarray(off, off + nFft), fsHz, nFft),
+        fftI: computeFft(iSeries.subarray(off, off + nFft), fsHz, nFft),
+        fftFsHz: fsHz,
+        fftSourceLabel: 'VIEW',
+        fftEmptyReason: null,
+      };
+    }
+
+    const nFft = largestPow2(n, maxN);
+    if (nFft < 16) {
+      return { fftV: null, fftI: null, fftFsHz: fsHz, fftSourceLabel: 'BUF', fftEmptyReason: null };
     }
     return {
-      fftV: computeFft(vSeries, fsHz, 8192),
-      fftI: computeFft(iSeries, fsHz, 8192),
+      fftV: computeFft(vSeries.subarray(0, nFft), fsHz, nFft),
+      fftI: computeFft(iSeries.subarray(0, nFft), fsHz, nFft),
       fftFsHz: fsHz,
+      fftSourceLabel: 'BUF',
+      fftEmptyReason: null,
     };
-  }, [viewMode, rollShowFft, rollWave, adcMillivolts, filterKey, filterCfg, liveRunning, vSeries, iSeries, fsHz]);
+  }, [
+    viewMode,
+    rollSubMode,
+    rollShowFft,
+    rollWave,
+    rollWaveWindowMs,
+    zoom.start,
+    zoom.end,
+    fftScope,
+    adcMillivolts,
+    filterKey,
+    filterCfg,
+    liveRunning,
+    vSeries,
+    iSeries,
+    fsHz,
+  ]);
 
   const [cursorInfo, setCursorInfo] = useState<string>('Drag to zoom X · Shift+drag to pan · Scroll to zoom · Double-click to fit');
 
@@ -566,7 +698,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         ctx.fillStyle = textMuted;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText('Live FFT waiting for samples…', padL + pw / 2, top + height / 2);
+        ctx.fillText(fftEmptyReason ?? 'Live FFT waiting for samples…', padL + pw / 2, top + height / 2);
         ctx.restore();
         return null;
       }
@@ -680,6 +812,16 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         if (notch2Hz !== null) drawFftMarker(notch2Hz, `N2 ${(notch2Hz / 1000).toFixed(1)}k`, colP);
         if (lpfHz !== null) drawFftMarker(lpfHz, `LPF ${(lpfHz / 1000).toFixed(1)}k`, textPrim);
       }
+
+      // Top-left FFT source & resolution badge (VIEW vs TAIL/BUF + N-pt + Hz/bin)
+      ctx.save();
+      ctx.fillStyle = textMuted;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      const binHz = specFsHz / fV.nFft;
+      const binStr = binHz >= 100 ? `${binHz.toFixed(0)} Hz/bin` : `${binHz.toFixed(2)} Hz/bin`;
+      ctx.fillText(`FFT ${fftSourceLabel} · ${fV.nFft.toLocaleString()}-pt (${binStr})`, padL + 6, top + 5);
+      ctx.restore();
 
       ctx.textAlign = 'right';
       ctx.textBaseline = 'top';
@@ -1576,6 +1718,8 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     fftV,
     fftI,
     fftFsHz,
+    fftSourceLabel,
+    fftEmptyReason,
     fsHz,
     viewMode,
     rollHistory,
@@ -2049,9 +2193,33 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
             </button>
           </div>
           {(viewMode === 'fft' || viewMode === 'split' || (viewMode === 'roll' && rollShowFft)) && (
-            <button className="btn" onClick={() => setFftLog((l) => !l)}>
-              {fftLog ? 'dB' : 'LIN'}
-            </button>
+            <>
+              {(viewMode === 'fft' || viewMode === 'split' || (viewMode === 'roll' && rollSubMode === 'wave')) && (
+                <div className="seg-group" role="group" aria-label="FFT source window">
+                  <button
+                    className={`seg-btn ${fftScope === 'viewport' ? 'active' : ''}`}
+                    onClick={() => setFftScope('viewport')}
+                    title="Compute FFT over the currently visible / zoomed waveform viewport"
+                  >
+                    FFT VIEW
+                  </button>
+                  <button
+                    className={`seg-btn ${fftScope === 'buffer' ? 'active' : ''}`}
+                    onClick={() => setFftScope('buffer')}
+                    title={
+                      viewMode === 'roll'
+                        ? 'Compute FFT over the latest tail of the rolling buffer'
+                        : 'Compute FFT over the full capture buffer'
+                    }
+                  >
+                    {viewMode === 'roll' ? 'TAIL' : 'BUF'}
+                  </button>
+                </div>
+              )}
+              <button className="btn" onClick={() => setFftLog((l) => !l)}>
+                {fftLog ? 'dB' : 'LIN'}
+              </button>
+            </>
           )}
           {(viewMode !== 'roll' || rollSubMode === 'wave' || rollShowFft) && (
             <>

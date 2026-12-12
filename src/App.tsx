@@ -132,6 +132,7 @@ export const App: React.FC = () => {
     rollWindowSec: initialPrefs.rollWindowSec,
     rollWaveWindowMs: initialPrefs.rollWaveWindowMs,
     fftLog: initialPrefs.fftLog,
+    fftScope: initialPrefs.fftScope,
   }));
   const patchGraphPrefs = useCallback((patch: Partial<GraphDisplayPrefs>) => {
     setGraphPrefs((prev) => ({ ...prev, ...patch }));
@@ -212,6 +213,7 @@ export const App: React.FC = () => {
       showI: graphPrefs.showI,
       showP: graphPrefs.showP,
       fftLog: graphPrefs.fftLog,
+      fftScope: graphPrefs.fftScope,
       acCoupling,
       adcMillivolts,
       yScaleModeWave,
@@ -718,6 +720,7 @@ export const App: React.FC = () => {
       rollWindowSec: DEFAULT_WORKBENCH_PREFS.rollWindowSec,
       rollWaveWindowMs: DEFAULT_WORKBENCH_PREFS.rollWaveWindowMs,
       fftLog: DEFAULT_WORKBENCH_PREFS.fftLog,
+      fftScope: DEFAULT_WORKBENCH_PREFS.fftScope,
     });
     setAcCoupling(DEFAULT_WORKBENCH_PREFS.acCoupling);
     setAdcMillivolts(DEFAULT_WORKBENCH_PREFS.adcMillivolts);
