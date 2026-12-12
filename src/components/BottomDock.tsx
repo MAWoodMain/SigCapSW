@@ -144,16 +144,12 @@ export const BottomDock: React.FC<BottomDockProps> = ({
         return computeTrendStats(rh, rh.length, 'buffer', adcMillivolts);
       }
       const latestT = rh[rh.length - 1].tMs;
-      const tStart = latestT - rollWindowSec * 1000;
-      let firstIdx = 0;
-      for (let i = rh.length - 1; i >= 0; i--) {
-        if (rh[i].tMs < tStart) {
-          firstIdx = Math.min(rh.length - 1, i + 1);
-          break;
-        }
-        firstIdx = i;
-      }
-      return computeTrendStats(rh.slice(firstIdx), rh.length, 'viewport', adcMillivolts);
+      const fullWinMs = rollWindowSec * 1000;
+      const tFullStart = latestT - fullWinMs;
+      const tStart = tFullStart + waveZoom.start * fullWinMs;
+      const tEnd = tFullStart + waveZoom.end * fullWinMs;
+      const visible = rh.filter((p) => p.tMs >= tStart && p.tMs <= tEnd);
+      return computeTrendStats(visible.length > 0 ? visible : rh.slice(-1), rh.length, 'viewport', adcMillivolts);
     }
 
     if (viewMode === 'roll' && rollSubMode === 'wave') {
@@ -444,7 +440,11 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               <>
                 <div className="stats-meta">
                   <span className="stats-pill accent">
-                    {stats.scope === 'viewport' ? `VIEWPORT (${rollWindowSec >= 60 ? `${rollWindowSec / 60}m` : `${rollWindowSec}s`})` : 'WHOLE BUFFER'}
+                    {stats.scope === 'viewport'
+                      ? waveZoom.start > 1e-4 || waveZoom.end < 1 - 1e-4
+                        ? 'VIEWPORT (ZOOM)'
+                        : `VIEWPORT (${rollWindowSec >= 60 ? `${rollWindowSec / 60}m` : `${rollWindowSec}s`})`
+                      : 'WHOLE BUFFER'}
                   </span>
                   <span>
                     {stats.pointCount.toLocaleString()}

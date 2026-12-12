@@ -889,10 +889,13 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
           return;
         }
 
-        const winMs = rollWindowSec * 1000;
+        const fullWinMs = rollWindowSec * 1000;
         const latestT = rollHistory[rollHistory.length - 1].tMs;
         const tNow = liveRunning ? Math.max(rollClockMs, latestT) : latestT;
-        const tStart = tNow - winMs;
+        const tFullStart = tNow - fullWinMs;
+        const tStart = tFullStart + zoom.start * fullWinMs;
+        const tEnd = tFullStart + zoom.end * fullWinMs;
+        const winMs = Math.max(1, tEnd - tStart);
 
         let firstIdx = 0;
         for (let i = rollHistory.length - 1; i >= 0; i--) {
@@ -902,7 +905,12 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
           }
           firstIdx = i;
         }
-        const pts = rollHistory.slice(firstIdx);
+        let lastIdx = rollHistory.length - 1;
+        for (let i = firstIdx; i < rollHistory.length; i++) {
+          lastIdx = i;
+          if (rollHistory[i].tMs > tEnd) break;
+        }
+        const pts = rollHistory.slice(firstIdx, lastIdx + 1);
 
         const getV = (p: RollPoint) => (adcMillivolts ? p.vAdcMeanMv : p.vRms);
         const getI = (p: RollPoint) => (adcMillivolts ? p.iAdcMeanMv : p.iRms);
@@ -914,10 +922,17 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
           let mn = Infinity;
           let mx = -Infinity;
           for (const p of pts) {
-            if (p.tMs < tStart && pts.length > 1) continue;
+            if ((p.tMs < tStart || p.tMs > tEnd) && pts.length > 1) continue;
             const v = fn(p);
             if (v < mn) mn = v;
             if (v > mx) mx = v;
+          }
+          if (!Number.isFinite(mn) || !Number.isFinite(mx)) {
+            for (const p of pts) {
+              const v = fn(p);
+              if (v < mn) mn = v;
+              if (v > mx) mx = v;
+            }
           }
           return Number.isFinite(mn) && Number.isFinite(mx) ? [mn, mx] : [0, 1];
         };
@@ -928,7 +943,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         let fRawMin = Infinity;
         let fRawMax = -Infinity;
         for (const p of pts) {
-          if (p.tMs < tStart && pts.length > 1) continue;
+          if ((p.tMs < tStart || p.tMs > tEnd) && pts.length > 1) continue;
           if (p.estFreqHz !== null && Number.isFinite(p.estFreqHz)) {
             if (p.estFreqHz < fRawMin) fRawMin = p.estFreqHz;
             if (p.estFreqHz > fRawMax) fRawMax = p.estFreqHz;
@@ -979,19 +994,36 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
 
         lastYBoundsRef.current = { vMin: vAxis.min, vMax: vAxis.max, iMin: iAxis.min, iMax: iAxis.max };
 
-        // Clean round rolling X ticks: 10s->2s, 30s->5s, 60s->10s, 300s->60s
-        const xDivs = rollWindowSec === 10 ? 5 : rollWindowSec === 30 ? 6 : rollWindowSec === 60 ? 6 : 5;
+        // Clean round rolling X ticks when unzoomed, or nice 1-2-5 ticks when zoomed
+        const isZoomedTrend = zoom.start > 1e-4 || zoom.end < 1 - 1e-4;
         const xItems: Array<{ frac: number; label: string }> = [];
-        for (let i = 0; i <= xDivs; i++) {
-          const frac = i / xDivs;
-          const agoSec = rollWindowSec * (1 - frac);
-          const lbl =
-            i === xDivs
-              ? 'NOW'
-              : rollWindowSec >= 120
-                ? `-${Math.round(agoSec / 60)}m`
-                : `-${Math.round(agoSec)}s`;
-          xItems.push({ frac, label: lbl });
+        if (!isZoomedTrend) {
+          const xDivs = rollWindowSec === 10 ? 5 : rollWindowSec === 30 ? 6 : rollWindowSec === 60 ? 6 : 5;
+          for (let i = 0; i <= xDivs; i++) {
+            const frac = i / xDivs;
+            const agoSec = rollWindowSec * (1 - frac);
+            const lbl =
+              i === xDivs
+                ? 'NOW'
+                : rollWindowSec >= 120
+                  ? `-${Math.round(agoSec / 60)}m`
+                  : `-${Math.round(agoSec)}s`;
+            xItems.push({ frac, label: lbl });
+          }
+        } else {
+          const leftAgoMs = -(tNow - tStart);
+          const rightAgoMs = -(tNow - tEnd);
+          const useSec = winMs >= 1500;
+          const xScale = useSec ? 1e-3 : 1;
+          const xUnit = useSec ? 's' : 'ms';
+          const xTicks = computeNiceXTicks(leftAgoMs * xScale, rightAgoMs * xScale, 5);
+          const xSpan = Math.max(1e-6, (rightAgoMs - leftAgoMs) * xScale);
+          for (const v of xTicks.ticks) {
+            xItems.push({
+              frac: (v - leftAgoMs * xScale) / xSpan,
+              label: Math.abs(v) < xTicks.step * 1e-6 ? 'NOW' : formatAxisTick(v, xTicks.step, xUnit),
+            });
+          }
         }
 
         drawNiceGrid(plotTop, plotH, vAxis.divCount, xItems.map((x) => x.frac));
@@ -1191,13 +1223,22 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
         drawXTickLabels(plotTop, plotH, xItems);
 
         let rollCursor =
-          `Rolling ${rollWindowSec >= 120 ? `${rollWindowSec / 60}m` : `${rollWindowSec}s`} · ` +
+          `Rolling ${isZoomedTrend ? formatSpanSec(winMs / 1000) : rollWindowSec >= 120 ? `${rollWindowSec / 60}m` : `${rollWindowSec}s`} · ` +
           `${showV ? formatAxisTick(vAxis.step, vAxis.step, `${vUnit}/div`) : ''}` +
           `${showV && showI ? ' · ' : ''}${showI ? formatAxisTick(iAxis.step, iAxis.step, `${iUnit}/div`) : ''}` +
           `${showPNow ? ` · ${formatAxisTick(pAxis.step, pAxis.step, 'W/div')}` : ''}` +
           `${rollShowF ? ` · ${formatAxisTick(fAxis.step, fAxis.step, 'Hz/div')}` : ''} · ${pts.length} pts`;
 
-        if (hover && hover.yFrac * H >= plotTop && hover.yFrac * H <= plotTop + plotH) {
+        if (dragSel && dragSel.target === 'wave') {
+          const lo = Math.min(dragSel.x0Frac, dragSel.x1Frac);
+          const hi = Math.max(dragSel.x0Frac, dragSel.x1Frac);
+          const dtSec = Math.max(0, ((hi - lo) * winMs) / 1000);
+          const spanLbl = formatSpanSec(dtSec);
+          drawDragSelection(plotTop, plotH, dragSel.x0Frac, dragSel.x1Frac, spanLbl);
+          const agoLSec = Math.max(0, (tNow - (tStart + lo * winMs)) / 1000);
+          const agoRSec = Math.max(0, (tNow - (tStart + hi * winMs)) / 1000);
+          rollCursor = `Zoom X: -${agoLSec.toFixed(2)}s → -${agoRSec.toFixed(2)}s (Δ ${spanLbl}) · Release to zoom · Esc to cancel`;
+        } else if (!dragSel && hover && hover.yFrac * H >= plotTop && hover.yFrac * H <= plotTop + plotH) {
           const hx = Math.max(padL, Math.min(W - padR, hover.xFrac * W));
           const targetT = tStart + ((hx - padL) / pw) * winMs;
           let best = pts[0];
@@ -1768,7 +1809,10 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     viewMode === 'roll' && rollSubMode === 'wave' && rollWave
       ? Math.min(rollWave.length, Math.max(64, Math.round((rollWave.sampleRateHz * rollWaveWindowMs) / 1000)))
       : dataset?.header.sampleCount ?? 4096;
-  const waveMinSpan = Math.max(1e-5, 24 / Math.max(64, activeWaveSamples));
+  const waveMinSpan =
+    viewMode === 'roll' && rollSubMode === 'trend'
+      ? Math.max(0.002, 0.2 / Math.max(1, rollWindowSec))
+      : Math.max(1e-5, 24 / Math.max(64, activeWaveSamples));
   const fftMinSpan = Math.max(0.002, 16 / Math.max(64, fftV?.freqsHz.length ?? 4096));
 
   const isFftTarget = (clientY: number, rect: DOMRect): boolean => {
@@ -1783,7 +1827,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     if (target === 'fft') {
       return viewMode === 'fft' || viewMode === 'split' || (viewMode === 'roll' && rollShowFft);
     }
-    return viewMode === 'time' || viewMode === 'split' || (viewMode === 'roll' && rollSubMode === 'wave');
+    return viewMode !== 'fft';
   };
 
   const clientXToPlotFrac = (clientX: number, rect: DOMRect): number => {
@@ -1928,7 +1972,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   };
 
   const zoomStep = (factor: number) => {
-    const targetFft = viewMode === 'fft' || (viewMode === 'roll' && rollSubMode === 'trend');
+    const targetFft = viewMode === 'fft';
     const minSpan = targetFft ? fftMinSpan : waveMinSpan;
     const setter = targetFft ? setFftZoom : setZoom;
     setter((z) => {
@@ -2038,14 +2082,20 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
               <div className="seg-group" role="group" aria-label="Rolling sub-mode">
                 <button
                   className={`seg-btn ${rollSubMode === 'trend' ? 'active' : ''}`}
-                  onClick={() => setRollSubMode('trend')}
+                  onClick={() => {
+                    setRollSubMode('trend');
+                    setZoom({ start: 0, end: 1 });
+                  }}
                   title="Scroll Vrms / Irms / Power strip-chart"
                 >
                   TREND
                 </button>
                 <button
                   className={`seg-btn ${rollSubMode === 'wave' ? 'active' : ''}`}
-                  onClick={() => setRollSubMode('wave')}
+                  onClick={() => {
+                    setRollSubMode('wave');
+                    setZoom({ start: 0, end: 1 });
+                  }}
                   title="Scroll continuous stitched raw waveform tape"
                 >
                   WAVE
@@ -2064,7 +2114,10 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
                     <button
                       key={sec}
                       className={`seg-btn ${rollWindowSec === sec ? 'active' : ''}`}
-                      onClick={() => setRollWindowSec(sec)}
+                      onClick={() => {
+                        setRollWindowSec(sec);
+                        setZoom({ start: 0, end: 1 });
+                      }}
                     >
                       {sec >= 60 ? `${sec / 60}m` : `${sec}s`}
                     </button>
@@ -2221,13 +2274,9 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
               </button>
             </>
           )}
-          {(viewMode !== 'roll' || rollSubMode === 'wave' || rollShowFft) && (
-            <>
-              <button className="btn" onClick={() => zoomStep(0.5)} title="Zoom X in">+</button>
-              <button className="btn" onClick={() => zoomStep(2.0)} title="Zoom X out">−</button>
-              <button className="btn" onClick={resetAllZoom} title="Reset X zoom to 100%">100%</button>
-            </>
-          )}
+          <button className="btn" onClick={() => zoomStep(0.5)} title="Zoom X in">+</button>
+          <button className="btn" onClick={() => zoomStep(2.0)} title="Zoom X out">−</button>
+          <button className="btn" onClick={resetAllZoom} title="Reset X zoom to 100%">100%</button>
           <button
             className="btn"
             disabled={viewMode === 'roll' ? rollHistory.length === 0 : !dataset}
