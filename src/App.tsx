@@ -5,15 +5,14 @@ import { TelemetryStrip } from './components/TelemetryStrip';
 import { GraphViewMode, ModalId, TopMenuBar } from './components/TopMenuBar';
 import { GraphDisplayPrefs, WaveformGraph } from './components/WaveformGraph';
 import { ManualYBounds, YScaleMode } from './lib/axis';
-import { datasetToCsv, rollHistoryToCsv } from './lib/binary';
 import {
   applySoftFilter,
-  applySoftFilterArrays,
   describeSoftFilter,
   detectNominalGridHz,
   estimateMainsFrequency,
   MainsFreqTracker,
 } from './lib/dsp';
+import { ExportDataBundle } from './lib/export';
 import { RollWaveRing, RollWaveSnapshot } from './lib/rollRing';
 import { formatDurationSec } from './lib/stats';
 import { TrendAggregator } from './lib/trend';
@@ -771,85 +770,36 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, [activeModal, triggerSingleCapture]);
 
-  const handleExportCsv = useCallback(() => {
-    if (graphView === 'rec') {
-      const rw = recRingRef.current;
-      const len = rw.length;
-      if (len >= 2) {
-        const idx0 = Math.max(0, Math.floor(recZoom.start * (len - 1)));
-        const idx1 = Math.min(len - 1, Math.max(idx0 + 1, Math.ceil(recZoom.end * (len - 1))));
-        const visCount = idx1 - idx0 + 1;
-        const isZoomedSlice = recZoom.end - recZoom.start < 0.999 || len <= 250_000;
-        if (isZoomedSlice && visCount <= 250_000) {
-          const fs = rw.sampleRateHz || 80000;
-          const padL = filterCfg.enabled ? Math.min(256, idx0) : 0;
-          const padR = filterCfg.enabled ? Math.min(256, len - (idx0 + visCount)) : 0;
-          const raw = rw.copySlice(idx0 - padL, visCount + padL + padR, false);
-          let vArr = raw.v;
-          let iArr = raw.i;
-          if (filterCfg.enabled) {
-            const f = applySoftFilterArrays(raw.v, raw.i, fs, filterCfg);
-            vArr = f.v.subarray(padL, padL + visCount);
-            iArr = f.i.subarray(padL, padL + visCount);
-          }
-          const lines: string[] = [
-            `# SigCap Long-Duration Recording Raw Slice (${visCount} samples @ ${fs} Hz${filterCfg.enabled ? ', filtered' : ', raw'})`,
-            'sample_idx,time_s,v_volts,i_amps,p_watts',
-          ];
-          for (let k = 0; k < visCount; k++) {
-            const absIdx = idx0 + k;
-            const v = vArr[k];
-            const i = iArr[k];
-            lines.push(`${absIdx},${(absIdx / fs).toFixed(7)},${v.toFixed(5)},${i.toFixed(6)},${(v * i).toFixed(5)}`);
-          }
-          const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `sigcap_rec_raw_${Date.now()}${filterCfg.enabled ? '_filtered' : ''}.csv`;
-          a.click();
-          URL.revokeObjectURL(url);
-          addLog('SYS', 'ok', 'EXPORT', `Exported REC raw waveform slice CSV (${visCount.toLocaleString()} pts)`);
-          return;
-        }
-      }
-      if (recHistory.length > 0) {
-        const csv = rollHistoryToCsv(recHistory);
-        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `sigcap_rec_trend_${Date.now()}.csv`;
-        a.click();
-        URL.revokeObjectURL(url);
-        addLog('SYS', 'ok', 'EXPORT', `Exported REC full trend CSV (${recHistory.length.toLocaleString()} pts) — zoom into ≤250k samples to export raw waveform CSV`);
-        return;
-      }
-      return;
-    }
-    if (graphView === 'roll' && rollHistory.length > 0) {
-      const csv = rollHistoryToCsv(rollHistory);
-      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `sigcap_rolling_${Date.now()}.csv`;
-      a.click();
-      URL.revokeObjectURL(url);
-      addLog('SYS', 'ok', 'EXPORT', `Exported rolling history CSV (${rollHistory.length} pts)`);
-      return;
-    }
-    if (!displayDataset) return;
-    const csv = datasetToCsv(displayDataset);
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `sigcap_capture_${displayDataset.id}${filterCfg.enabled ? '_filtered' : ''}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-    addLog('SYS', 'ok', 'EXPORT', `Exported sigcap_capture_${displayDataset.id}.csv (${displayDataset.header.sampleCount} rows)`);
-  }, [addLog, displayDataset, filterCfg, graphView, recHistory, recZoom, rollHistory]);
+  const handleOpenExport = useCallback(() => {
+    setActiveModal('export');
+  }, []);
+
+  const exportDataBundle = useMemo<ExportDataBundle>(
+    () => ({
+      rawDataset: dataset,
+      rollWave,
+      rollHistory,
+      recWave,
+      recHistory,
+      waveZoom,
+      recZoom,
+      rollWaveWindowMs: graphPrefs.rollWaveWindowMs,
+      rollWindowSec: graphPrefs.rollWindowSec,
+      filterCfg,
+    }),
+    [
+      dataset,
+      rollWave,
+      rollHistory,
+      recWave,
+      recHistory,
+      waveZoom,
+      recZoom,
+      graphPrefs.rollWaveWindowMs,
+      graphPrefs.rollWindowSec,
+      filterCfg,
+    ],
+  );
 
   const handleSetGraphView = useCallback(
     (nextView: GraphViewMode) => {
@@ -1043,7 +993,7 @@ export const App: React.FC = () => {
         onSingleCapture={() => void triggerSingleCapture()}
         onApplyPreset={handleApplyPreset}
         onResetCaptureDefaults={handleResetCaptureDefaults}
-        onExportCsv={handleExportCsv}
+        onExportCsv={handleOpenExport}
         onSetGraphView={handleSetGraphView}
         onToggleAc={() => setAcCoupling((v) => !v)}
         onToggleAdcMv={() => setAdcMillivolts((v) => !v)}
@@ -1110,7 +1060,7 @@ export const App: React.FC = () => {
           onToggleAdcMv={() => setAdcMillivolts((v) => !v)}
           onToggleFilter={toggleFilter}
           onOpenFilter={() => setActiveModal('filter')}
-          onExportCsv={handleExportCsv}
+          onExportCsv={handleOpenExport}
           onClearRoll={handleClearRoll}
           onOpenConnect={() => setActiveModal('connect')}
           onStartDemo={() => void startDemo()}
@@ -1165,6 +1115,9 @@ export const App: React.FC = () => {
         yScaleMode={activeYScaleMode}
         manualY={manualY}
         adcMillivolts={adcMillivolts}
+        graphView={graphView}
+        rollSubMode={graphPrefs.rollSubMode}
+        exportData={exportDataBundle}
         onChangeYScaleMode={(m) => handleSetYScaleMode(m)}
         onChangeManualY={setManualY}
         recentHosts={recentHosts}

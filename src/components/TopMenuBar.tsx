@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CaptureOptions, TransportKind } from '../lib/types';
 
-export type ModalId = 'none' | 'connect' | 'wifi' | 'adc' | 'cal' | 'filter' | 'axis' | 'diag' | 'about';
+export type ModalId = 'none' | 'connect' | 'wifi' | 'adc' | 'cal' | 'filter' | 'axis' | 'export' | 'diag' | 'about';
 export type GraphViewMode = 'time' | 'fft' | 'split' | 'roll' | 'rec';
 
 interface TopMenuBarProps {
@@ -214,7 +214,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                 <span>Reset to Default Capture Settings</span>
               </button>
               <button className="menu-item" disabled={!hasDataset} onClick={act(onExportCsv)}>
-                <span>Export Last Capture as CSV…</span>
+                <span>Export Data (CSV / TSV)…</span>
               </button>
             </div>
           )}

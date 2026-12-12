@@ -2964,19 +2964,13 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
               viewMode === 'rec'
                 ? (!recWave || recWave.length === 0) && recHistory.length === 0
                 : viewMode === 'roll'
-                  ? rollHistory.length === 0
+                  ? rollHistory.length === 0 && (!rollWave || rollWave.length === 0)
                   : !dataset
             }
             onClick={onExportCsv}
-            title={
-              viewMode === 'rec'
-                ? 'Download zoomed raw waveform CSV (≤250k pts) or full overview trend CSV'
-                : viewMode === 'roll'
-                  ? 'Download rolling history CSV'
-                  : 'Download waveform CSV'
-            }
+            title="Open Export modal to choose source, fields, scope, and CSV/TSV formatting"
           >
-            CSV
+            EXPORT…
           </button>
         </div>
       </div>

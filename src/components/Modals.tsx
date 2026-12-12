@@ -1,6 +1,31 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { DEFAULT_MANUAL_Y, ManualYBounds, YScaleMode } from '../lib/axis';
 import { describeSoftFilter, foldAliasFreq, resolveActiveFilterFreqs } from '../lib/dsp';
+import {
+  buildExportChunks,
+  DEFAULT_TREND_FIELDS,
+  DEFAULT_WAVE_FIELDS,
+  ExportConfig,
+  ExportDataBundle,
+  ExportDelimiter,
+  ExportFilterMode,
+  ExportLineEnding,
+  ExportPrecision,
+  ExportScope,
+  ExportSourceId,
+  ExportTimeUnit,
+  fileExtensionForDelimiter,
+  formatBytes,
+  isTrendSource,
+  MAX_FILTER_EXPORT_SAMPLES,
+  resolveExportRange,
+  TREND_FIELD_META,
+  TrendFieldKey,
+  WAVE_FIELD_META,
+  WaveFieldKey,
+} from '../lib/export';
+import { formatDurationSec } from '../lib/stats';
+import { StoredRollSubMode } from '../lib/storage';
 import { isWebSerialSupported, SigCapTransport } from '../lib/transport';
 import {
   AdcRegsResponse,
@@ -18,7 +43,7 @@ import {
   WifiNetwork,
   WifiStatus,
 } from '../lib/types';
-import { ModalId } from './TopMenuBar';
+import { GraphViewMode, ModalId } from './TopMenuBar';
 
 interface ModalsProps {
   activeModal: ModalId;
@@ -34,6 +59,9 @@ interface ModalsProps {
   yScaleMode: YScaleMode;
   manualY: ManualYBounds;
   adcMillivolts: boolean;
+  graphView: GraphViewMode;
+  rollSubMode: StoredRollSubMode;
+  exportData: ExportDataBundle;
   onChangeYScaleMode: (m: YScaleMode) => void;
   onChangeManualY: (next: ManualYBounds) => void;
   recentHosts: string[];
@@ -79,6 +107,9 @@ export const Modals: React.FC<ModalsProps> = ({
   yScaleMode,
   manualY,
   adcMillivolts,
+  graphView,
+  rollSubMode,
+  exportData,
   onChangeYScaleMode,
   onChangeManualY,
   recentHosts,
@@ -172,6 +203,15 @@ export const Modals: React.FC<ModalsProps> = ({
           adcMillivolts={adcMillivolts}
           onChangeYScaleMode={onChangeYScaleMode}
           onChangeManualY={onChangeManualY}
+          onClose={onClose}
+        />
+      )}
+      {activeModal === 'export' && (
+        <ExportModal
+          graphView={graphView}
+          rollSubMode={rollSubMode}
+          exportData={exportData}
+          onLog={onLog}
           onClose={onClose}
         />
       )}
@@ -1852,6 +1892,480 @@ const AxisModal: React.FC<{
           RESET DEFAULTS
         </button>
         <button className="btn btn-primary" onClick={onClose}>DONE</button>
+      </div>
+    </div>
+  );
+};
+
+/* ── 9. Export Data Modal ──────────────────────────────────────────────── */
+
+function pickDefaultExportSource(
+  graphView: GraphViewMode,
+  rollSubMode: StoredRollSubMode,
+  data: ExportDataBundle,
+): ExportSourceId {
+  const hasRecWave = (data.recWave?.length ?? 0) > 0;
+  const hasRecTrend = data.recHistory.length > 0;
+  const hasRollWave = (data.rollWave?.length ?? 0) > 0;
+  const hasRollTrend = data.rollHistory.length > 0;
+  const hasCapture = (data.rawDataset?.vVolts.length ?? 0) > 0;
+
+  if (graphView === 'rec') {
+    if (hasRecWave) return 'rec_wave';
+    if (hasRecTrend) return 'rec_trend';
+  }
+  if (graphView === 'roll') {
+    if (rollSubMode === 'wave' && hasRollWave) return 'roll_wave';
+    if (rollSubMode === 'trend' && hasRollTrend) return 'roll_trend';
+    if (hasRollWave) return 'roll_wave';
+    if (hasRollTrend) return 'roll_trend';
+  }
+  if (hasCapture) return 'capture_wave';
+  if (hasRecWave) return 'rec_wave';
+  if (hasRollWave) return 'roll_wave';
+  if (hasRollTrend) return 'roll_trend';
+  if (hasRecTrend) return 'rec_trend';
+  return 'capture_wave';
+}
+
+function makeDefaultFilename(src: ExportSourceId, scope: ExportScope, filt: ExportFilterMode, delim: ExportDelimiter): string {
+  const d = new Date();
+  const stamp =
+    `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}_` +
+    `${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}${String(d.getSeconds()).padStart(2, '0')}`;
+  const ext = fileExtensionForDelimiter(delim);
+  const filtTag = !isTrendSource(src) && filt === 'filtered' ? '_flt' : '';
+  const scopeTag = scope === 'viewport' ? '_view' : '';
+  return `sigcap_${src}${scopeTag}${filtTag}_${stamp}.${ext}`;
+}
+
+const ExportModal: React.FC<{
+  graphView: GraphViewMode;
+  rollSubMode: StoredRollSubMode;
+  exportData: ExportDataBundle;
+  onLog: ModalsProps['onLog'];
+  onClose: () => void;
+}> = ({ graphView, rollSubMode, exportData, onLog, onClose }) => {
+  const initialSrc = useMemo(
+    () => pickDefaultExportSource(graphView, rollSubMode, exportData),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  const [cfg, setCfg] = useState<ExportConfig>(() => ({
+    source: initialSrc,
+    scope: graphView === 'rec' || (graphView === 'roll' && rollSubMode === 'wave') ? 'viewport' : 'buffer',
+    filterMode: exportData.filterCfg.enabled ? 'filtered' : 'raw',
+    delimiter: ',',
+    lineEnding: '\n',
+    timeUnit: 'ms',
+    precision: 'standard',
+    includeMetadata: true,
+    includeHeaderRow: true,
+    waveFields: { ...DEFAULT_WAVE_FIELDS },
+    trendFields: { ...DEFAULT_TREND_FIELDS },
+  }));
+
+  const [customFilename, setCustomFilename] = useState<string | null>(null);
+  const [copiedMsg, setCopiedMsg] = useState<string | null>(null);
+
+  const patch = (p: Partial<ExportConfig>) => setCfg((prev) => ({ ...prev, ...p }));
+  const trendMode = isTrendSource(cfg.source);
+  const range = useMemo(() => resolveExportRange(cfg, exportData), [cfg, exportData]);
+
+  const activeFieldCount = trendMode
+    ? TREND_FIELD_META.filter((f) => cfg.trendFields[f.key]).length
+    : WAVE_FIELD_META.filter((f) => cfg.waveFields[f.key]).length;
+
+  const effectiveCfg: ExportConfig =
+    !trendMode && cfg.filterMode === 'filtered' && !range.canFilter
+      ? { ...cfg, filterMode: 'raw' }
+      : cfg;
+
+  const previewText = useMemo(() => {
+    if (range.rowCount === 0 || activeFieldCount === 0) return '(No rows or columns selected)';
+    const { chunks } = buildExportChunks(effectiveCfg, exportData, 4);
+    return chunks.join('').replace(/\r\n/g, '\n').trimEnd();
+  }, [effectiveCfg, exportData, range.rowCount, activeFieldCount]);
+
+  const defaultName = useMemo(
+    () => makeDefaultFilename(cfg.source, cfg.scope, effectiveCfg.filterMode, cfg.delimiter),
+    [cfg.source, cfg.scope, effectiveCfg.filterMode, cfg.delimiter],
+  );
+  const filename = customFilename !== null ? customFilename : defaultName;
+
+  const setWavePreset = (preset: 'all' | 'basic' | 'minimal') => {
+    const next = { ...cfg.waveFields };
+    for (const k of Object.keys(next) as WaveFieldKey[]) next[k] = preset === 'all';
+    if (preset === 'basic') {
+      next.index = true;
+      next.time = true;
+      next.v_volts = true;
+      next.i_amps = true;
+      next.power_w = true;
+    } else if (preset === 'minimal') {
+      next.time = true;
+      next.v_volts = true;
+      next.i_amps = true;
+    }
+    patch({ waveFields: next });
+  };
+
+  const setTrendPreset = (preset: 'all' | 'basic' | 'minimal') => {
+    const next = { ...cfg.trendFields };
+    for (const k of Object.keys(next) as TrendFieldKey[]) next[k] = preset === 'all';
+    if (preset === 'basic') {
+      next.timestamp_iso = true;
+      next.rel_time_s = true;
+      next.v_rms = true;
+      next.i_rms = true;
+      next.real_power_w = true;
+      next.apparent_va = true;
+      next.power_factor = true;
+      next.freq_hz = true;
+      next.cycles = true;
+      next.dropped_samples = true;
+    } else if (preset === 'minimal') {
+      next.rel_time_s = true;
+      next.v_rms = true;
+      next.i_rms = true;
+      next.real_power_w = true;
+      next.freq_hz = true;
+    }
+    patch({ trendFields: next });
+  };
+
+  const handleDownload = () => {
+    if (range.rowCount === 0 || activeFieldCount === 0) return;
+    const { chunks, rowCount } = buildExportChunks(effectiveCfg, exportData);
+    const mime = cfg.delimiter === '\t' ? 'text/tab-separated-values;charset=utf-8' : 'text/csv;charset=utf-8';
+    const blob = new Blob(chunks, { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename.trim() || defaultName;
+    a.click();
+    URL.revokeObjectURL(url);
+    onLog(
+      'SYS',
+      'ok',
+      'EXPORT',
+      `Exported ${a.download} (${rowCount.toLocaleString()} rows, ${formatBytes(blob.size)})`,
+    );
+    onClose();
+  };
+
+  const handleCopy = async () => {
+    if (range.rowCount === 0 || activeFieldCount === 0 || range.rowCount > 50_000) return;
+    try {
+      const { chunks } = buildExportChunks(effectiveCfg, exportData);
+      await navigator.clipboard.writeText(chunks.join(''));
+      setCopiedMsg(`Copied ${range.rowCount.toLocaleString()} rows`);
+      window.setTimeout(() => setCopiedMsg(null), 2000);
+    } catch {
+      setCopiedMsg('Clipboard denied');
+      window.setTimeout(() => setCopiedMsg(null), 2000);
+    }
+  };
+
+  const sources: Array<{ id: ExportSourceId; label: string; count: number }> = [
+    { id: 'rec_wave', label: 'REC Raw Waveform', count: exportData.recWave?.length ?? 0 },
+    { id: 'rec_trend', label: 'REC Overview Trend', count: exportData.recHistory.length },
+    { id: 'roll_wave', label: 'Rolling Scope Waveform', count: exportData.rollWave?.length ?? 0 },
+    { id: 'roll_trend', label: 'Rolling Scope Trend', count: exportData.rollHistory.length },
+    { id: 'capture_wave', label: `Latest Capture${exportData.rawDataset ? ` #${exportData.rawDataset.id}` : ''}`, count: exportData.rawDataset?.vVolts.length ?? 0 },
+  ];
+
+  return (
+    <div className="modal-card" style={{ maxWidth: 680 }}>
+      <div className="instrument-header">
+        <div className="instrument-title">
+          <span>EXPORT DATA (CSV / TSV)</span>
+        </div>
+        <button className="btn" onClick={onClose}>✕</button>
+      </div>
+
+      <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        {/* Source & Range */}
+        <div className="sub-card">
+          <h3>Data Source &amp; Range</h3>
+          <div className="form-grid">
+            <div className="field">
+              <label>Buffer / Dataset</label>
+              <select
+                className="select"
+                value={cfg.source}
+                onChange={(e) => {
+                  setCustomFilename(null);
+                  patch({ source: e.target.value as ExportSourceId });
+                }}
+              >
+                {sources.map((s) => (
+                  <option key={s.id} value={s.id} disabled={s.count === 0}>
+                    {s.label} ({s.count.toLocaleString()} {isTrendSource(s.id) ? 'pts' : 'samples'})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="field">
+              <label>Range Scope</label>
+              <div className="seg-group" style={{ height: 28 }}>
+                <button
+                  type="button"
+                  className={`seg-btn ${cfg.scope === 'viewport' ? 'active' : ''}`}
+                  style={{ flex: 1, height: '100%' }}
+                  onClick={() => patch({ scope: 'viewport' })}
+                >
+                  VIEWPORT
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${cfg.scope === 'buffer' ? 'active' : ''}`}
+                  style={{ flex: 1, height: '100%' }}
+                  onClick={() => patch({ scope: 'buffer' })}
+                >
+                  WHOLE BUFFER
+                </button>
+              </div>
+            </div>
+
+            {!trendMode && (
+              <div className="field">
+                <label>Waveform Signal</label>
+                <div className="seg-group" style={{ height: 28 }}>
+                  <button
+                    type="button"
+                    className={`seg-btn ${effectiveCfg.filterMode === 'raw' ? 'active' : ''}`}
+                    style={{ flex: 1, height: '100%' }}
+                    onClick={() => patch({ filterMode: 'raw' })}
+                  >
+                    RAW (UNFILTERED)
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn ${effectiveCfg.filterMode === 'filtered' ? 'active' : ''}`}
+                    style={{ flex: 1, height: '100%' }}
+                    disabled={!range.canFilter}
+                    title={
+                      range.canFilter
+                        ? `Apply soft filter (${describeSoftFilter({ ...exportData.filterCfg, enabled: true }, range.sampleRateHz || 80000)})`
+                        : `Filtering capped at ${MAX_FILTER_EXPORT_SAMPLES.toLocaleString()} samples — zoom Viewport or export Raw`
+                    }
+                    onClick={() => patch({ filterMode: 'filtered' })}
+                  >
+                    SOFT-FILTERED
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="field">
+              <label>Filename</label>
+              <input
+                className="input"
+                value={filename}
+                onChange={(e) => setCustomFilename(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="stats-meta" style={{ marginTop: 2 }}>
+            <span className="stats-pill accent">{range.rowCount.toLocaleString()} ROWS</span>
+            {range.durationSec > 0 && <span>Span {formatDurationSec(range.durationSec)}</span>}
+            {range.sampleRateHz > 0 && <span>· {(range.sampleRateHz / 1000).toFixed(1)} kSPS</span>}
+            <span>· Est. {formatBytes(range.estimatedBytes)}</span>
+            {!trendMode && cfg.filterMode === 'filtered' && !range.canFilter && (
+              <span className="stats-pill warn">RAW ONLY (&gt;250k pts)</span>
+            )}
+            {range.rowCount > 2_000_000 && (
+              <span className="stats-pill warn">LARGE CSV — CONSIDER VIEWPORT SCOPE</span>
+            )}
+          </div>
+        </div>
+
+        {/* Fields / Columns */}
+        <div className="sub-card">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <h3 style={{ margin: 0 }}>Fields / Columns ({activeFieldCount} selected)</h3>
+            <div style={{ display: 'flex', gap: 4 }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => (trendMode ? setTrendPreset('all') : setWavePreset('all'))}
+              >
+                All
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => (trendMode ? setTrendPreset('basic') : setWavePreset('basic'))}
+              >
+                Standard
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => (trendMode ? setTrendPreset('minimal') : setWavePreset('minimal'))}
+              >
+                Minimal
+              </button>
+            </div>
+          </div>
+
+          <div className="export-check-grid">
+            {trendMode
+              ? TREND_FIELD_META.map((f) => (
+                  <label key={f.key} className="export-check">
+                    <input
+                      type="checkbox"
+                      checked={cfg.trendFields[f.key]}
+                      onChange={(e) =>
+                        patch({
+                          trendFields: { ...cfg.trendFields, [f.key]: e.target.checked },
+                        })
+                      }
+                    />
+                    <span>{f.label}</span>
+                  </label>
+                ))
+              : WAVE_FIELD_META.map((f) => (
+                  <label key={f.key} className="export-check">
+                    <input
+                      type="checkbox"
+                      checked={cfg.waveFields[f.key]}
+                      onChange={(e) =>
+                        patch({
+                          waveFields: { ...cfg.waveFields, [f.key]: e.target.checked },
+                        })
+                      }
+                    />
+                    <span>{f.label}</span>
+                  </label>
+                ))}
+          </div>
+        </div>
+
+        {/* Formatting Options */}
+        <div className="sub-card">
+          <h3>Formatting Options</h3>
+          <div className="form-grid" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
+            <div className="field">
+              <label>Delimiter</label>
+              <select
+                className="select"
+                value={cfg.delimiter}
+                onChange={(e) => patch({ delimiter: e.target.value as ExportDelimiter })}
+              >
+                <option value=",">Comma , (.csv)</option>
+                <option value=";">Semicolon ; (.csv)</option>
+                <option value={'\t'}>Tab \t (.tsv)</option>
+              </select>
+            </div>
+
+            {!trendMode ? (
+              <div className="field">
+                <label>Time Column Unit</label>
+                <select
+                  className="select"
+                  value={cfg.timeUnit}
+                  disabled={!cfg.waveFields.time}
+                  onChange={(e) => patch({ timeUnit: e.target.value as ExportTimeUnit })}
+                >
+                  <option value="s">Seconds (s)</option>
+                  <option value="ms">Milliseconds (ms)</option>
+                  <option value="us">Microseconds (µs)</option>
+                  <option value="iso">ISO 8601 UTC</option>
+                </select>
+              </div>
+            ) : (
+              <div className="field">
+                <label>Line Endings</label>
+                <select
+                  className="select"
+                  value={cfg.lineEnding}
+                  onChange={(e) => patch({ lineEnding: e.target.value as ExportLineEnding })}
+                >
+                  <option value={'\n'}>LF (\n · Unix/macOS)</option>
+                  <option value={'\r\n'}>CRLF (\r\n · Windows/Excel)</option>
+                </select>
+              </div>
+            )}
+
+            <div className="field">
+              <label>Numeric Precision</label>
+              <select
+                className="select"
+                value={cfg.precision}
+                onChange={(e) => patch({ precision: e.target.value as ExportPrecision })}
+              >
+                <option value="compact">Compact (2–4 dec)</option>
+                <option value="standard">Standard (4–6 dec)</option>
+                <option value="high">High (6–8 dec)</option>
+              </select>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px 18px', marginTop: 4, alignItems: 'center' }}>
+            <label className="export-check">
+              <input
+                type="checkbox"
+                checked={cfg.includeMetadata}
+                onChange={(e) => patch({ includeMetadata: e.target.checked })}
+              />
+              <span>Include <code># SigCap</code> metadata comment line</span>
+            </label>
+            <label className="export-check">
+              <input
+                type="checkbox"
+                checked={cfg.includeHeaderRow}
+                onChange={(e) => patch({ includeHeaderRow: e.target.checked })}
+              />
+              <span>Include column header row</span>
+            </label>
+            {!trendMode && (
+              <label className="export-check">
+                <input
+                  type="checkbox"
+                  checked={cfg.lineEnding === '\r\n'}
+                  onChange={(e) => patch({ lineEnding: e.target.checked ? '\r\n' : '\n' })}
+                />
+                <span>CRLF (Windows/Excel)</span>
+              </label>
+            )}
+          </div>
+        </div>
+
+        {/* Live Output Preview */}
+        <div className="sub-card">
+          <h3>Preview (First Rows)</h3>
+          <pre className="export-preview">{previewText}</pre>
+        </div>
+      </div>
+
+      <div className="modal-footer">
+        <button
+          type="button"
+          className="btn"
+          style={{ marginRight: 'auto' }}
+          disabled={range.rowCount === 0 || activeFieldCount === 0 || range.rowCount > 50_000}
+          title={
+            range.rowCount > 50_000
+              ? 'Clipboard copy limited to ≤50,000 rows — use Download instead'
+              : 'Copy formatted output to clipboard'
+          }
+          onClick={() => void handleCopy()}
+        >
+          {copiedMsg ?? 'Copy to Clipboard'}
+        </button>
+        <button className="btn" onClick={onClose}>Cancel</button>
+        <button
+          className="btn btn-primary"
+          disabled={range.rowCount === 0 || activeFieldCount === 0}
+          onClick={handleDownload}
+        >
+          Download {fileExtensionForDelimiter(cfg.delimiter).toUpperCase()} ({range.rowCount.toLocaleString()} rows)
+        </button>
       </div>
     </div>
   );
