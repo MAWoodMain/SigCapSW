@@ -1,5 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  computeSpectralAnalysisFromArrays,
+  computeSpectralAnalysisFromRing,
+  FundamentalMode,
+  SpectralAnalysis,
+} from '../lib/harmonics';
+import {
   calcRollWaveBudgetMb,
   ROLL_WAVE_MAX_SEC_OPTIONS,
   RollWaveMaxSec,
@@ -87,6 +93,12 @@ function fmtPower(val: number, unit: 'W' | 'VA' | 'var', signed = false): string
   return `${s}${val.toFixed(2)} ${unit}`;
 }
 
+function fmtFreq(hz: number): string {
+  if (hz >= 10000) return `${(hz / 1000).toFixed(2)} kHz`;
+  if (hz >= 1000) return `${(hz / 1000).toFixed(3)} kHz`;
+  return `${hz.toFixed(hz < 100 ? 2 : 1)} Hz`;
+}
+
 export const BottomDock: React.FC<BottomDockProps> = ({
   collapsed,
   onToggleCollapse,
@@ -122,16 +134,19 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onOpenAdc,
   onOpenCal,
 }) => {
-  const [leftTab, setLeftTab] = useState<'stats' | 'log'>('stats');
+  const [leftTab, setLeftTab] = useState<'stats' | 'harmonics' | 'log'>('stats');
   const [statsScope, setStatsScope] = useState<StatsScope>('viewport');
+  const [fundMode, setFundMode] = useState<FundamentalMode>('auto');
+  const [peakCh, setPeakCh] = useState<'i' | 'v'>('i');
+  const [maxHarm, setMaxHarm] = useState<15 | 25>(15);
   const [tab, setTab] = useState<'capture' | 'device' | 'console'>('capture');
   const [cmdText, setCmdText] = useState('');
 
-  // Throttle live statistics recalculation to ~4 Hz while streaming so 80 kSPS stays effortless;
+  // Throttle live statistics & harmonic recalculation to ~4 Hz while streaming so 80 kSPS stays effortless;
   // when paused (or on any zoom/scope/filter change), recompute immediately.
   const [liveTick, setLiveTick] = useState(0);
   useEffect(() => {
-    if (!liveRunning || collapsed || leftTab !== 'stats') return;
+    if (!liveRunning || collapsed || (leftTab !== 'stats' && leftTab !== 'harmonics')) return;
     const id = window.setInterval(() => setLiveTick((t) => t + 1), 250);
     return () => window.clearInterval(id);
   }, [liveRunning, collapsed, leftTab]);
@@ -271,6 +286,125 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     pausedDataVersion,
   ]);
 
+  const spectral: SpectralAnalysis | null = useMemo(() => {
+    if (collapsed || leftTab !== 'harmonics') return null;
+    const { dataset: ds, rollWave: rw, recWave: rcw } = latestDataRef.current;
+
+    if (viewMode === 'rec') {
+      if (!rcw || rcw.length < 16) return null;
+      const ring = rcw.ring;
+      const ringLen = ring.length;
+      if (statsScope === 'buffer') {
+        return computeSpectralAnalysisFromRing({
+          ring,
+          startLogical: 0,
+          count: ringLen,
+          scope: 'buffer',
+          adcMillivolts,
+          filterCfg,
+          liveRunning,
+          fundamentalMode: fundMode,
+          maxHarmonic: maxHarm,
+        });
+      }
+      const idx0 = Math.max(0, Math.min(ringLen - 2, Math.round(recZoom.start * (ringLen - 1))));
+      const idx1 = Math.min(ringLen - 1, Math.max(idx0 + 1, Math.round(recZoom.end * (ringLen - 1))));
+      return computeSpectralAnalysisFromRing({
+        ring,
+        startLogical: idx0,
+        count: idx1 - idx0 + 1,
+        scope: 'viewport',
+        adcMillivolts,
+        filterCfg,
+        liveRunning,
+        fundamentalMode: fundMode,
+        maxHarmonic: maxHarm,
+      });
+    }
+
+    if (viewMode === 'roll') {
+      if (!rw || rw.length < 16) return null;
+      const ring = rw.ring;
+      const ringLen = ring.length;
+      if (statsScope === 'buffer' || rollSubMode === 'trend') {
+        return computeSpectralAnalysisFromRing({
+          ring,
+          startLogical: 0,
+          count: ringLen,
+          scope: statsScope === 'buffer' ? 'buffer' : 'viewport',
+          adcMillivolts,
+          filterCfg,
+          liveRunning,
+          fundamentalMode: fundMode,
+          maxHarmonic: maxHarm,
+        });
+      }
+      const wFs = ring.sampleRateHz || 80000;
+      const targetWinPts = Math.max(16, Math.round((wFs * rollWaveWindowMs) / 1000));
+      const winLen = Math.min(ringLen, targetWinPts);
+      const winBase = ringLen - winLen;
+      const idx0 = Math.max(0, Math.floor(waveZoom.start * (winLen - 1)));
+      const idx1 = Math.min(winLen - 1, Math.max(idx0 + 1, Math.ceil(waveZoom.end * (winLen - 1))));
+      return computeSpectralAnalysisFromRing({
+        ring,
+        startLogical: winBase + idx0,
+        count: idx1 - idx0 + 1,
+        scope: 'viewport',
+        adcMillivolts,
+        filterCfg,
+        liveRunning,
+        fundamentalMode: fundMode,
+        maxHarmonic: maxHarm,
+      });
+    }
+
+    // TIME / SPLIT / FFT capture dataset
+    if (!ds || ds.vVolts.length < 16) return null;
+    const n = ds.vVolts.length;
+    const fs = ds.header.achievedRateHz || ds.header.requestedRateHz || 1000;
+    const idx0 = statsScope === 'viewport' ? Math.max(0, Math.floor(waveZoom.start * (n - 1))) : 0;
+    const idx1 =
+      statsScope === 'viewport'
+        ? Math.min(n - 1, Math.max(idx0 + 1, Math.ceil(waveZoom.end * (n - 1))))
+        : n - 1;
+    const vVolts = ds.vVolts.subarray(idx0, idx1 + 1);
+    const iAmps = ds.iAmps.subarray(idx0, idx1 + 1);
+    const vDisp = adcMillivolts ? ds.vAdcMv.subarray(idx0, idx1 + 1) : vVolts;
+    const iDisp = adcMillivolts ? ds.iAdcMv.subarray(idx0, idx1 + 1) : iAmps;
+    return computeSpectralAnalysisFromArrays({
+      vDisp,
+      iDisp,
+      vVolts,
+      iAmps,
+      sampleRateHz: fs,
+      scope: statsScope,
+      totalBufferSamples: n,
+      adcMillivolts,
+      filtered: filterCfg.enabled,
+      fundamentalMode: fundMode,
+      maxHarmonic: maxHarm,
+      maxFftN: liveRunning ? 16384 : 65536,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    collapsed,
+    leftTab,
+    statsScope,
+    fundMode,
+    maxHarm,
+    viewMode,
+    rollSubMode,
+    rollWaveWindowMs,
+    waveZoom.start,
+    waveZoom.end,
+    recZoom.start,
+    recZoom.end,
+    adcMillivolts,
+    filterKey,
+    liveRunning,
+    pausedDataVersion,
+  ]);
+
   if (collapsed) {
     return (
       <section className="bottom-dock collapsed">
@@ -301,7 +435,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       {/* Left panel: Tabbed Statistics + Event & Capture Log */}
       <div className="instrument-panel">
         <div className="instrument-header">
-          <div className="seg-group" role="tablist" aria-label="Statistics and event log tabs">
+          <div className="seg-group" role="tablist" aria-label="Statistics, harmonics, and event log tabs">
             <button
               className={`seg-btn ${leftTab === 'stats' ? 'active' : ''}`}
               role="tab"
@@ -309,6 +443,15 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               onClick={() => setLeftTab('stats')}
             >
               STATISTICS
+            </button>
+            <button
+              className={`seg-btn ${leftTab === 'harmonics' ? 'active' : ''}`}
+              role="tab"
+              aria-selected={leftTab === 'harmonics'}
+              onClick={() => setLeftTab('harmonics')}
+              title="Harmonic Analyzer (THD, H1–H25, phase) and Top-N Spectral Peak Table"
+            >
+              HARMONICS &amp; PEAKS
             </button>
             <button
               className={`seg-btn ${leftTab === 'log' ? 'active' : ''}`}
@@ -320,23 +463,43 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             </button>
           </div>
           <div className="instrument-controls">
-            {leftTab === 'stats' ? (
-              <div className="seg-group" role="group" aria-label="Statistics range scope">
-                <button
-                  className={`seg-btn ${statsScope === 'viewport' ? 'active' : ''}`}
-                  onClick={() => setStatsScope('viewport')}
-                  title="Compute statistics over the currently visible/zoomed graph viewport"
-                >
-                  VIEWPORT
-                </button>
-                <button
-                  className={`seg-btn ${statsScope === 'buffer' ? 'active' : ''}`}
-                  onClick={() => setStatsScope('buffer')}
-                  title="Compute statistics over the entire retained buffer"
-                >
-                  BUFFER
-                </button>
-              </div>
+            {leftTab === 'stats' || leftTab === 'harmonics' ? (
+              <>
+                {leftTab === 'harmonics' && (
+                  <div className="seg-group" role="group" aria-label="Fundamental frequency mode">
+                    {(['auto', 50, 60] as const).map((m) => (
+                      <button
+                        key={String(m)}
+                        className={`seg-btn ${fundMode === m ? 'active' : ''}`}
+                        onClick={() => setFundMode(m)}
+                        title={
+                          m === 'auto'
+                            ? 'Auto-detect fundamental frequency from signal'
+                            : `Lock fundamental to ${m} Hz`
+                        }
+                      >
+                        {m === 'auto' ? 'f₁ AUTO' : `${m}Hz`}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="seg-group" role="group" aria-label="Analysis range scope">
+                  <button
+                    className={`seg-btn ${statsScope === 'viewport' ? 'active' : ''}`}
+                    onClick={() => setStatsScope('viewport')}
+                    title="Compute over the currently visible/zoomed graph viewport"
+                  >
+                    VIEWPORT
+                  </button>
+                  <button
+                    className={`seg-btn ${statsScope === 'buffer' ? 'active' : ''}`}
+                    onClick={() => setStatsScope('buffer')}
+                    title="Compute over the retained buffer"
+                  >
+                    BUFFER
+                  </button>
+                </div>
+              </>
             ) : (
               <button className="btn" onClick={onClearLogs}>CLEAR</button>
             )}
@@ -558,6 +721,227 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     </tr>
                   </tbody>
                 </table>
+              </>
+            )}
+          </div>
+        ) : leftTab === 'harmonics' ? (
+          <div className="stats-body">
+            {!spectral || spectral.nFft === 0 ? (
+              <div className="stats-empty">
+                No raw waveform data yet — start LIVE, record in REC, or take a SINGLE capture to inspect harmonics and spectral peaks.
+              </div>
+            ) : (
+              <>
+                <div className="stats-meta">
+                  <span className="stats-pill accent">
+                    {spectral.scope === 'viewport' ? 'VIEWPORT' : 'BUFFER'}
+                  </span>
+                  <span>
+                    f₁{' '}
+                    <strong style={{ color: 'var(--metric-freq)' }}>
+                      {spectral.fundamentalHz !== null ? `${spectral.fundamentalHz.toFixed(2)} Hz` : '—'}
+                    </strong>
+                    {spectral.harmonicCycles > 0 ? ` (${spectral.harmonicCycles} cyc)` : ''}
+                  </span>
+                  <span>·</span>
+                  <span title="Voltage Total Harmonic Distortion relative to H1 (THD_F)">
+                    THD<sub>V</sub>{' '}
+                    <strong style={{ color: 'var(--metric-voltage)' }}>
+                      {spectral.thdVPct !== null ? `${spectral.thdVPct.toFixed(2)}%` : '—'}
+                    </strong>
+                  </span>
+                  <span>·</span>
+                  <span
+                    title={
+                      spectral.thdIOddPct !== null && spectral.thdIEvenPct !== null
+                        ? `Current THD_F — Odd: ${spectral.thdIOddPct.toFixed(1)}% · Even: ${spectral.thdIEvenPct.toFixed(1)}%`
+                        : 'Current Total Harmonic Distortion relative to H1 (THD_F)'
+                    }
+                  >
+                    THD<sub>I</sub>{' '}
+                    <strong style={{ color: 'var(--metric-current)' }}>
+                      {spectral.thdIPct !== null ? `${spectral.thdIPct.toFixed(1)}%` : '—'}
+                    </strong>
+                  </span>
+                  {spectral.displacementPf !== null && (
+                    <>
+                      <span>·</span>
+                      <span title="Displacement Power Factor cos(φ₁) and Current Distortion Factor I₁ / I_ac_rms">
+                        DPF {spectral.displacementPf.toFixed(3)}
+                        {spectral.distortionFactor !== null ? ` · DF ${spectral.distortionFactor.toFixed(3)}` : ''}
+                      </span>
+                    </>
+                  )}
+                  <span>·</span>
+                  <span>
+                    FFT {spectral.nFft.toLocaleString()} ({spectral.binHz.toFixed(spectral.binHz < 10 ? 2 : 1)} Hz/bin)
+                  </span>
+                  {spectral.filtered ? (
+                    <span className="stats-pill flt">FLT ON</span>
+                  ) : (
+                    <span className="stats-pill">RAW</span>
+                  )}
+                </div>
+
+                <div className="harmonics-grid">
+                  {/* Left: Harmonic Analyzer */}
+                  <div className="harmonics-pane">
+                    <div className="harmonics-subhead">
+                      <span>HARMONIC ANALYZER (H1–H{maxHarm})</span>
+                      <div className="seg-group" role="group" aria-label="Max harmonic order">
+                        {([15, 25] as const).map((h) => (
+                          <button
+                            key={h}
+                            className={`seg-btn ${maxHarm === h ? 'active' : ''}`}
+                            onClick={() => setMaxHarm(h)}
+                          >
+                            H{h}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    {spectral.harmonics.length === 0 ? (
+                      <div className="stats-empty" style={{ padding: '8px 2px' }}>
+                        Need ≥ 1 full fundamental cycle in window (or set f₁ to 50/60 Hz).
+                      </div>
+                    ) : (
+                      <div className="harmonics-scroll">
+                        <table className="stats-table harmonics-table">
+                          <thead>
+                            <tr>
+                              <th>H</th>
+                              <th className="num">FREQ</th>
+                              <th className="num" style={{ color: 'var(--metric-voltage)' }}>
+                                V ({spectral.adcMillivolts ? 'mV' : 'V'})
+                              </th>
+                              <th className="num" style={{ color: 'var(--metric-current)' }}>
+                                I ({spectral.adcMillivolts ? 'mV' : 'A'})
+                              </th>
+                              <th className="num">%H1<sub>I</sub></th>
+                              <th className="num">∠I−V</th>
+                              <th className="num" style={{ color: 'var(--metric-power)' }}>P (W)</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {spectral.harmonics.map((row) => {
+                              const barPct = Math.max(0, Math.min(100, row.iPctOfFund));
+                              return (
+                                <tr key={row.order} className={row.order === 1 ? 'harm-row-fund' : ''}>
+                                  <td>H{row.order}</td>
+                                  <td className="num">{fmtFreq(row.freqHz)}</td>
+                                  <td className="num" title={`${row.vPctOfFund.toFixed(2)}% of H1 (${row.vDbc.toFixed(1)} dBc)`}>
+                                    {spectral.adcMillivolts
+                                      ? `${row.vRms.toFixed(2)}`
+                                      : row.vRms >= 10
+                                        ? row.vRms.toFixed(1)
+                                        : row.vRms.toFixed(2)}
+                                  </td>
+                                  <td className="num" title={`${row.iPctOfFund.toFixed(1)}% of H1 (${row.iDbc.toFixed(1)} dBc)`}>
+                                    {fmtI(row.iRms, spectral.adcMillivolts)}
+                                  </td>
+                                  <td className="num harm-bar-cell">
+                                    <div className="harm-bar-wrap">
+                                      <div className="harm-bar-fill" style={{ width: `${barPct}%` }} />
+                                      <span>{row.iPctOfFund.toFixed(row.iPctOfFund >= 10 ? 1 : 2)}%</span>
+                                    </div>
+                                  </td>
+                                  <td className="num">
+                                    {row.phaseDeg !== null
+                                      ? `${row.phaseDeg >= 0 ? '+' : ''}${row.phaseDeg.toFixed(1)}°`
+                                      : '—'}
+                                  </td>
+                                  <td className="num">
+                                    {Math.abs(row.powerW) >= 0.01
+                                      ? `${row.powerW >= 0 ? '+' : ''}${row.powerW.toFixed(2)}`
+                                      : '0.00'}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Right: Top-N Spectral Peak Table */}
+                  <div className="harmonics-pane">
+                    <div className="harmonics-subhead">
+                      <span>SPECTRAL PEAK TABLE (TOP {(peakCh === 'i' ? spectral.peaksI : spectral.peaksV).length})</span>
+                      <div className="seg-group" role="group" aria-label="Peak table channel">
+                        <button
+                          className={`seg-btn ${peakCh === 'i' ? 'active' : ''}`}
+                          style={{ color: peakCh === 'i' ? 'var(--metric-current)' : undefined }}
+                          onClick={() => setPeakCh('i')}
+                        >
+                          CURRENT
+                        </button>
+                        <button
+                          className={`seg-btn ${peakCh === 'v' ? 'active' : ''}`}
+                          style={{ color: peakCh === 'v' ? 'var(--metric-voltage)' : undefined }}
+                          onClick={() => setPeakCh('v')}
+                        >
+                          VOLTAGE
+                        </button>
+                      </div>
+                    </div>
+                    <div className="harmonics-scroll">
+                      <table className="stats-table harmonics-table">
+                        <thead>
+                          <tr>
+                            <th>#</th>
+                            <th className="num">FREQ</th>
+                            <th
+                              className="num"
+                              style={{ color: peakCh === 'i' ? 'var(--metric-current)' : 'var(--metric-voltage)' }}
+                            >
+                              MAG RMS
+                            </th>
+                            <th className="num">dBc</th>
+                            <th className="num">TAG</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(peakCh === 'i' ? spectral.peaksI : spectral.peaksV).length === 0 ? (
+                            <tr>
+                              <td colSpan={5} style={{ color: 'var(--text-muted)', padding: '8px 6px' }}>
+                                No spectral peaks above noise floor.
+                              </td>
+                            </tr>
+                          ) : (
+                            (peakCh === 'i' ? spectral.peaksI : spectral.peaksV).map((pk) => (
+                              <tr key={pk.rank} className={pk.rank === 1 ? 'harm-row-fund' : ''}>
+                                <td>{pk.rank}</td>
+                                <td className="num">{fmtFreq(pk.freqHz)}</td>
+                                <td className="num" title={`${pk.magDb.toFixed(1)} dB`}>
+                                  {peakCh === 'i'
+                                    ? fmtI(pk.magRms, spectral.adcMillivolts)
+                                    : fmtV(pk.magRms, spectral.adcMillivolts)}
+                                </td>
+                                <td className="num">{pk.dbc.toFixed(1)}</td>
+                                <td className="num">
+                                  <span
+                                    className={`stats-pill ${
+                                      pk.tagKind === 'fund'
+                                        ? 'accent'
+                                        : pk.tagKind === 'chop'
+                                          ? 'warn'
+                                          : pk.tagKind === 'sub'
+                                            ? 'flt'
+                                            : ''
+                                    }`}
+                                  >
+                                    {pk.tag}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
               </>
             )}
           </div>

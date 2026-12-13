@@ -875,6 +875,95 @@ html, body, #root {
   text-align: right;
 }
 
+.harmonics-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 8px 12px;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+@media (max-width: 1120px) {
+  .harmonics-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.harmonics-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--border-divider);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--bg-surface) 70%, transparent);
+  overflow: hidden;
+}
+
+.harmonics-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--border-panel);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  background: var(--bg-panel-header);
+  flex: 0 0 auto;
+}
+
+.harmonics-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  max-height: 185px;
+}
+
+.harmonics-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-surface);
+}
+
+.harm-row-fund td {
+  background: color-mix(in srgb, var(--status-info) 8%, transparent);
+  font-weight: 600;
+}
+
+.harm-bar-cell {
+  min-width: 72px;
+}
+
+.harm-bar-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 66px;
+  padding: 0 3px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--border-panel) 45%, transparent);
+}
+
+.harm-bar-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: color-mix(in srgb, var(--metric-current) 28%, transparent);
+  pointer-events: none;
+}
+
+.harm-bar-wrap span {
+  position: relative;
+  z-index: 1;
+}
+
 .inspector-body {
   flex: 1 1 auto;
   min-height: 0;
