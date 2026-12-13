@@ -449,7 +449,9 @@ const WifiModal: React.FC<{
   const [password, setPassword] = useState('');
   const [hostname, setHostname] = useState(status?.wifi?.hostname ?? '');
   const [txPower, setTxPower] = useState(status?.wifi?.tx_power_dbm ?? 13);
-  const [autoconnect, setAutoconnect] = useState(status?.wifi?.autoconnect ?? true);
+  const [autoconnect, setAutoconnect] = useState(
+    status?.wifi?.ssid ? status.wifi.autoconnect : true,
+  );
   const [aps, setAps] = useState<WifiNetwork[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'warn' | 'error'; text: string } | null>(null);
@@ -466,7 +468,8 @@ const WifiModal: React.FC<{
       setSsid((prev) => prev || w.ssid);
       setHostname((prev) => prev || w.hostname);
       setTxPower(w.tx_power_dbm || 13);
-      setAutoconnect(w.autoconnect);
+      // On a freshly flashed / unprovisioned board (empty SSID), default Auto-connect ON
+      setAutoconnect(w.ssid ? w.autoconnect : true);
       onWifiUpdated(w);
     } catch (e) {
       setNotice({ kind: 'error', text: e instanceof Error ? e.message : String(e) });
