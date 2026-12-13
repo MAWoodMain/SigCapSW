@@ -1,64 +1,39 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  computeSpectralAnalysisFromArrays,
   computeSpectralAnalysisFromRing,
   FundamentalMode,
   SpectralAnalysis,
 } from '../lib/harmonics';
+import { RollWaveSnapshot } from '../lib/rollRing';
 import {
-  calcRollWaveBudgetMb,
-  ROLL_WAVE_MAX_SEC_OPTIONS,
-  RollWaveMaxSec,
-  RollWaveSnapshot,
-  RollWaveWindowMs,
-} from '../lib/rollRing';
-import {
-  ComputedStats,
   computeRollRingStats,
-  computeTrendStats,
-  computeWaveformStatsFromArrays,
   formatDurationSec,
   formatEnergyJ,
   formatI2t,
   StatsScope,
+  WaveformStats,
 } from '../lib/stats';
-import { StoredRollSubMode, StoredRollTrendSec } from '../lib/storage';
 import {
   AdcRegsResponse,
-  CaptureDataset,
   CaptureOptions,
   DeviceStatus,
   LogEntry,
-  RollPoint,
   SoftFilterConfig,
   TransportKind,
 } from '../lib/types';
-import { GraphViewMode } from './TopMenuBar';
 
 interface BottomDockProps {
   collapsed: boolean;
   onToggleCollapse: () => void;
   logs: LogEntry[];
   onClearLogs: () => void;
-  dataset: CaptureDataset | null;
-  rollWave: RollWaveSnapshot | null;
-  rollHistory: RollPoint[];
   recWave: RollWaveSnapshot | null;
   recZoom: { start: number; end: number };
-  viewMode: GraphViewMode;
-  rollSubMode: StoredRollSubMode;
-  rollWindowSec: StoredRollTrendSec;
-  rollWaveWindowMs: RollWaveWindowMs;
-  rollWaveMaxSec: RollWaveMaxSec;
-  onChangeRollWaveMaxSec: (s: RollWaveMaxSec) => void;
-  waveZoom: { start: number; end: number };
   filterCfg: SoftFilterConfig;
   adcMillivolts: boolean;
   liveRunning: boolean;
   captureOpts: CaptureOptions;
-  liveIntervalMs: number;
   onChangeCaptureOpts: (next: CaptureOptions) => void;
-  onChangeLiveInterval: (ms: number) => void;
   onResetCaptureDefaults: () => void;
   transportKind: TransportKind;
   status: DeviceStatus | null;
@@ -104,25 +79,13 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onToggleCollapse,
   logs,
   onClearLogs,
-  dataset,
-  rollWave,
-  rollHistory,
   recWave,
   recZoom,
-  viewMode,
-  rollSubMode,
-  rollWindowSec,
-  rollWaveWindowMs,
-  rollWaveMaxSec,
-  onChangeRollWaveMaxSec,
-  waveZoom,
   filterCfg,
   adcMillivolts,
   liveRunning,
   captureOpts,
-  liveIntervalMs,
   onChangeCaptureOpts,
-  onChangeLiveInterval,
   onResetCaptureDefaults,
   transportKind,
   status,
@@ -142,8 +105,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   const [tab, setTab] = useState<'capture' | 'device' | 'console'>('capture');
   const [cmdText, setCmdText] = useState('');
 
-  // Throttle live statistics & harmonic recalculation to ~4 Hz while streaming so 80 kSPS stays effortless;
-  // when paused (or on any zoom/scope/filter change), recompute immediately.
+  // Throttle live statistics & harmonic recalculation to ~4 Hz while recording
   const [liveTick, setLiveTick] = useState(0);
   useEffect(() => {
     if (!liveRunning || collapsed || (leftTab !== 'stats' && leftTab !== 'harmonics')) return;
@@ -151,133 +113,48 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     return () => window.clearInterval(id);
   }, [liveRunning, collapsed, leftTab]);
 
-  // Keep latest live data in refs so live streaming only recomputes on liveTick (not every 40 ms chunk)
-  const latestDataRef = useRef({ dataset, rollWave, rollHistory, recWave });
-  latestDataRef.current = { dataset, rollWave, rollHistory, recWave };
+  const latestWaveRef = useRef(recWave);
+  latestWaveRef.current = recWave;
 
-  const pausedDataVersion = liveRunning
-    ? liveTick
-    : `${dataset?.id ?? 0}|${rollWave?.version ?? 0}|${rollHistory.length}|${recWave?.version ?? 0}`;
+  const pausedDataVersion = liveRunning ? liveTick : (recWave?.version ?? 0);
 
   const filterKey = filterCfg.enabled
     ? `1|${filterCfg.target}|${filterCfg.notchEnabled ? filterCfg.notchFreqHz : 0}|${filterCfg.notch2Enabled ? filterCfg.notch2FreqHz : 0}|${filterCfg.notchQ}|${filterCfg.autoAliasChopper ? 1 : 0}|${filterCfg.lpfEnabled ? filterCfg.lpfCutoffHz : 0}`
     : '0';
 
-  const stats: ComputedStats = useMemo(() => {
+  const stats: WaveformStats | null = useMemo(() => {
     if (collapsed || leftTab !== 'stats') return null;
-    const { dataset: ds, rollWave: rw, rollHistory: rh, recWave: rcw } = latestDataRef.current;
-
-    if (viewMode === 'rec') {
-      if (!rcw || rcw.length < 2) return null;
-      const ring = rcw.ring;
-      const ringLen = ring.length;
-      if (statsScope === 'buffer') {
-        return computeRollRingStats({
-          ring,
-          startLogical: 0,
-          count: ringLen,
-          scope: 'buffer',
-          adcMillivolts,
-          filterCfg,
-          liveRunning,
-        });
-      }
-      const idx0 = Math.max(0, Math.min(ringLen - 2, Math.round(recZoom.start * (ringLen - 1))));
-      const idx1 = Math.min(ringLen - 1, Math.max(idx0 + 1, Math.round(recZoom.end * (ringLen - 1))));
+    const rcw = latestWaveRef.current;
+    if (!rcw || rcw.length < 2) return null;
+    const ring = rcw.ring;
+    const ringLen = Math.min(rcw.length, ring.length);
+    if (statsScope === 'buffer') {
       return computeRollRingStats({
         ring,
-        startLogical: idx0,
-        count: idx1 - idx0 + 1,
-        scope: 'viewport',
+        startLogical: 0,
+        count: ringLen,
+        scope: 'buffer',
         adcMillivolts,
         filterCfg,
         liveRunning,
       });
     }
-
-    if (viewMode === 'roll' && rollSubMode === 'trend') {
-      if (rh.length === 0) return null;
-      if (statsScope === 'buffer') {
-        return computeTrendStats(rh, rh.length, 'buffer', adcMillivolts);
-      }
-      const latestT = rh[rh.length - 1].tMs;
-      const fullWinMs = rollWindowSec * 1000;
-      const tFullStart = latestT - fullWinMs;
-      const tStart = tFullStart + waveZoom.start * fullWinMs;
-      const tEnd = tFullStart + waveZoom.end * fullWinMs;
-      const visible = rh.filter((p) => p.tMs >= tStart && p.tMs <= tEnd);
-      return computeTrendStats(visible.length > 0 ? visible : rh.slice(-1), rh.length, 'viewport', adcMillivolts);
-    }
-
-    if (viewMode === 'roll' && rollSubMode === 'wave') {
-      if (!rw || rw.length < 2) return null;
-      const ring = rw.ring;
-      const ringLen = ring.length;
-      if (statsScope === 'buffer') {
-        return computeRollRingStats({
-          ring,
-          startLogical: 0,
-          count: ringLen,
-          scope: 'buffer',
-          adcMillivolts,
-          filterCfg,
-          liveRunning,
-        });
-      }
-      const wFs = ring.sampleRateHz || 80000;
-      const targetWinPts = Math.max(2, Math.round((wFs * rollWaveWindowMs) / 1000));
-      const winLen = Math.min(ringLen, targetWinPts);
-      const winBase = ringLen - winLen;
-      const idx0 = Math.max(0, Math.floor(waveZoom.start * (winLen - 1)));
-      const idx1 = Math.min(winLen - 1, Math.max(idx0 + 1, Math.ceil(waveZoom.end * (winLen - 1))));
-      return computeRollRingStats({
-        ring,
-        startLogical: winBase + idx0,
-        count: idx1 - idx0 + 1,
-        scope: 'viewport',
-        adcMillivolts,
-        filterCfg,
-        liveRunning,
-      });
-    }
-
-    // TIME / SPLIT / FFT capture dataset
-    if (!ds || ds.vVolts.length < 2) return null;
-    const n = ds.vVolts.length;
-    const fs = ds.header.achievedRateHz || ds.header.requestedRateHz || 1000;
-    const idx0 = statsScope === 'viewport' ? Math.max(0, Math.floor(waveZoom.start * (n - 1))) : 0;
-    const idx1 =
-      statsScope === 'viewport'
-        ? Math.min(n - 1, Math.max(idx0 + 1, Math.ceil(waveZoom.end * (n - 1))))
-        : n - 1;
-    const vVolts = ds.vVolts.subarray(idx0, idx1 + 1);
-    const iAmps = ds.iAmps.subarray(idx0, idx1 + 1);
-    const vDisp = adcMillivolts ? ds.vAdcMv.subarray(idx0, idx1 + 1) : vVolts;
-    const iDisp = adcMillivolts ? ds.iAdcMv.subarray(idx0, idx1 + 1) : iAmps;
-    return computeWaveformStatsFromArrays({
-      vDisp,
-      iDisp,
-      vVolts,
-      iAmps,
-      sampleRateHz: fs,
-      scope: statsScope,
-      sourceLabel: `Capture #${ds.id}`,
-      totalBufferSamples: n,
-      filtered: filterCfg.enabled,
+    const idx0 = Math.max(0, Math.min(ringLen - 2, Math.round(recZoom.start * (ringLen - 1))));
+    const idx1 = Math.min(ringLen - 1, Math.max(idx0 + 1, Math.round(recZoom.end * (ringLen - 1))));
+    return computeRollRingStats({
+      ring,
+      startLogical: idx0,
+      count: idx1 - idx0 + 1,
+      scope: 'viewport',
       adcMillivolts,
-      gapCount: ds.header.droppedSamples > 0 ? 1 : 0,
+      filterCfg,
+      liveRunning,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     collapsed,
     leftTab,
     statsScope,
-    viewMode,
-    rollSubMode,
-    rollWindowSec,
-    rollWaveWindowMs,
-    waveZoom.start,
-    waveZoom.end,
     recZoom.start,
     recZoom.end,
     adcMillivolts,
@@ -288,32 +165,16 @@ export const BottomDock: React.FC<BottomDockProps> = ({
 
   const spectral: SpectralAnalysis | null = useMemo(() => {
     if (collapsed || leftTab !== 'harmonics') return null;
-    const { dataset: ds, rollWave: rw, recWave: rcw } = latestDataRef.current;
-
-    if (viewMode === 'rec') {
-      if (!rcw || rcw.length < 16) return null;
-      const ring = rcw.ring;
-      const ringLen = ring.length;
-      if (statsScope === 'buffer') {
-        return computeSpectralAnalysisFromRing({
-          ring,
-          startLogical: 0,
-          count: ringLen,
-          scope: 'buffer',
-          adcMillivolts,
-          filterCfg,
-          liveRunning,
-          fundamentalMode: fundMode,
-          maxHarmonic: maxHarm,
-        });
-      }
-      const idx0 = Math.max(0, Math.min(ringLen - 2, Math.round(recZoom.start * (ringLen - 1))));
-      const idx1 = Math.min(ringLen - 1, Math.max(idx0 + 1, Math.round(recZoom.end * (ringLen - 1))));
+    const rcw = latestWaveRef.current;
+    if (!rcw || rcw.length < 16) return null;
+    const ring = rcw.ring;
+    const ringLen = Math.min(rcw.length, ring.length);
+    if (statsScope === 'buffer') {
       return computeSpectralAnalysisFromRing({
         ring,
-        startLogical: idx0,
-        count: idx1 - idx0 + 1,
-        scope: 'viewport',
+        startLogical: 0,
+        count: ringLen,
+        scope: 'buffer',
         adcMillivolts,
         filterCfg,
         liveRunning,
@@ -321,69 +182,18 @@ export const BottomDock: React.FC<BottomDockProps> = ({
         maxHarmonic: maxHarm,
       });
     }
-
-    if (viewMode === 'roll') {
-      if (!rw || rw.length < 16) return null;
-      const ring = rw.ring;
-      const ringLen = ring.length;
-      if (statsScope === 'buffer' || rollSubMode === 'trend') {
-        return computeSpectralAnalysisFromRing({
-          ring,
-          startLogical: 0,
-          count: ringLen,
-          scope: statsScope === 'buffer' ? 'buffer' : 'viewport',
-          adcMillivolts,
-          filterCfg,
-          liveRunning,
-          fundamentalMode: fundMode,
-          maxHarmonic: maxHarm,
-        });
-      }
-      const wFs = ring.sampleRateHz || 80000;
-      const targetWinPts = Math.max(16, Math.round((wFs * rollWaveWindowMs) / 1000));
-      const winLen = Math.min(ringLen, targetWinPts);
-      const winBase = ringLen - winLen;
-      const idx0 = Math.max(0, Math.floor(waveZoom.start * (winLen - 1)));
-      const idx1 = Math.min(winLen - 1, Math.max(idx0 + 1, Math.ceil(waveZoom.end * (winLen - 1))));
-      return computeSpectralAnalysisFromRing({
-        ring,
-        startLogical: winBase + idx0,
-        count: idx1 - idx0 + 1,
-        scope: 'viewport',
-        adcMillivolts,
-        filterCfg,
-        liveRunning,
-        fundamentalMode: fundMode,
-        maxHarmonic: maxHarm,
-      });
-    }
-
-    // TIME / SPLIT / FFT capture dataset
-    if (!ds || ds.vVolts.length < 16) return null;
-    const n = ds.vVolts.length;
-    const fs = ds.header.achievedRateHz || ds.header.requestedRateHz || 1000;
-    const idx0 = statsScope === 'viewport' ? Math.max(0, Math.floor(waveZoom.start * (n - 1))) : 0;
-    const idx1 =
-      statsScope === 'viewport'
-        ? Math.min(n - 1, Math.max(idx0 + 1, Math.ceil(waveZoom.end * (n - 1))))
-        : n - 1;
-    const vVolts = ds.vVolts.subarray(idx0, idx1 + 1);
-    const iAmps = ds.iAmps.subarray(idx0, idx1 + 1);
-    const vDisp = adcMillivolts ? ds.vAdcMv.subarray(idx0, idx1 + 1) : vVolts;
-    const iDisp = adcMillivolts ? ds.iAdcMv.subarray(idx0, idx1 + 1) : iAmps;
-    return computeSpectralAnalysisFromArrays({
-      vDisp,
-      iDisp,
-      vVolts,
-      iAmps,
-      sampleRateHz: fs,
-      scope: statsScope,
-      totalBufferSamples: n,
+    const idx0 = Math.max(0, Math.min(ringLen - 2, Math.round(recZoom.start * (ringLen - 1))));
+    const idx1 = Math.min(ringLen - 1, Math.max(idx0 + 1, Math.round(recZoom.end * (ringLen - 1))));
+    return computeSpectralAnalysisFromRing({
+      ring,
+      startLogical: idx0,
+      count: idx1 - idx0 + 1,
+      scope: 'viewport',
       adcMillivolts,
-      filtered: filterCfg.enabled,
+      filterCfg,
+      liveRunning,
       fundamentalMode: fundMode,
       maxHarmonic: maxHarm,
-      maxFftN: liveRunning ? 16384 : 65536,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -392,11 +202,6 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     statsScope,
     fundMode,
     maxHarm,
-    viewMode,
-    rollSubMode,
-    rollWaveWindowMs,
-    waveZoom.start,
-    waveZoom.end,
     recZoom.start,
     recZoom.end,
     adcMillivolts,
@@ -414,8 +219,12 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               <span>STATISTICS, HARMONICS, EVENT LOG &amp; INSPECTOR ({logs.length} events)</span>
             </div>
             <div className="instrument-controls">
-              <button className="btn" onClick={onToggleCollapse} title="Expand bottom statistics, harmonics, log, and capture inspector dock">
-                ▲ EXPAND DOCK
+              <button
+                className="btn"
+                onClick={onToggleCollapse}
+                title="Expand bottom statistics, harmonics, log, and capture inspector dock"
+              >
+                EXPAND DOCK
               </button>
             </div>
           </div>
@@ -433,8 +242,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   };
 
   return (
-    <section className="bottom-dock" aria-label="Statistics, event log, and instrument inspector">
-      {/* Left panel: Tabbed Statistics + Event & Capture Log */}
+    <section className="bottom-dock" aria-label="Statistics, harmonics, event log, and instrument inspector">
+      {/* Left panel: Tabbed Statistics, Harmonics & Peaks, and Event Log */}
       <div className="instrument-panel">
         <div className="instrument-header">
           <div className="seg-group" role="tablist" aria-label="Statistics, harmonics, and event log tabs">
@@ -498,7 +307,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   <button
                     className={`seg-btn ${statsScope === 'buffer' ? 'active' : ''}`}
                     onClick={() => setStatsScope('buffer')}
-                    title="Compute over the retained buffer"
+                    title="Compute over the entire recorded buffer"
                   >
                     BUFFER
                   </button>
@@ -509,7 +318,9 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 CLEAR
               </button>
             )}
-            <button className="btn" onClick={onToggleCollapse} title="Collapse dock for taller graph">▼ HIDE</button>
+            <button className="btn" onClick={onToggleCollapse} title="Collapse dock for taller graph">
+              HIDE
+            </button>
           </div>
         </div>
 
@@ -517,9 +328,9 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           <div className="stats-body">
             {!stats ? (
               <div className="stats-empty">
-                No signal data yet — start LIVE or take a SINGLE capture to inspect viewport &amp; buffer statistics.
+                No recording data yet — click REC (or press Space) to inspect viewport &amp; buffer statistics.
               </div>
-            ) : stats.kind === 'waveform' ? (
+            ) : (
               <>
                 <div className="stats-meta">
                   <span className="stats-pill accent">
@@ -546,7 +357,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     <span className="stats-pill">RAW</span>
                   )}
                   {stats.gapCount > 0 && (
-                    <span className="stats-pill err">⚠ {stats.gapCount} GAP{stats.gapCount > 1 ? 'S' : ''}</span>
+                    <span className="stats-pill err">{stats.gapCount} GAP{stats.gapCount > 1 ? 'S' : ''}</span>
                   )}
                 </div>
 
@@ -657,92 +468,13 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   </table>
                 </div>
               </>
-            ) : (
-              <>
-                <div className="stats-meta">
-                  <span className="stats-pill accent">
-                    {stats.scope === 'viewport'
-                      ? waveZoom.start > 1e-4 || waveZoom.end < 1 - 1e-4
-                        ? 'VIEWPORT (ZOOM)'
-                        : `VIEWPORT (${rollWindowSec >= 60 ? `${rollWindowSec / 60}m` : `${rollWindowSec}s`})`
-                      : 'WHOLE BUFFER'}
-                  </span>
-                  <span>
-                    {stats.pointCount.toLocaleString()}
-                    {stats.scope === 'viewport' && stats.pointCount !== stats.totalBufferPoints
-                      ? ` / ${stats.totalBufferPoints.toLocaleString()}`
-                      : ''}{' '}
-                    pts
-                  </span>
-                  <span>·</span>
-                  <span>{formatDurationSec(stats.durationSec)}</span>
-                  <span>·</span>
-                  <span>Energy {formatEnergyJ(stats.energyJ)}</span>
-                  {stats.totalDrops > 0 && (
-                    <span className="stats-pill err">⚠ {stats.totalDrops.toLocaleString()} DROPS</span>
-                  )}
-                </div>
-
-                <table className="stats-table">
-                  <thead>
-                    <tr>
-                      <th title="Aggregated trend channel">TREND SERIES</th>
-                      <th className="num" title="Minimum value across trend points in scope">MIN</th>
-                      <th className="num" title="Arithmetic mean across trend points in scope">MEAN</th>
-                      <th className="num" title="Maximum value across trend points in scope">MAX</th>
-                      <th className="num" title="Standard deviation (spread/ripple) across trend points in scope">σ (STD)</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td style={{ color: 'var(--metric-voltage)' }}>
-                        Voltage ({stats.adcMillivolts ? 'ADC mV' : 'Vrms'})
-                      </td>
-                      <td className="num">{stats.v.min.toFixed(2)}</td>
-                      <td className="num">{stats.v.mean.toFixed(2)}</td>
-                      <td className="num">{stats.v.max.toFixed(2)}</td>
-                      <td className="num">{stats.v.std.toFixed(3)}</td>
-                    </tr>
-                    <tr>
-                      <td style={{ color: 'var(--metric-current)' }}>
-                        Current ({stats.adcMillivolts ? 'ADC mV' : 'Irms'})
-                      </td>
-                      <td className="num">{fmtI(stats.i.min, stats.adcMillivolts)}</td>
-                      <td className="num">{fmtI(stats.i.mean, stats.adcMillivolts)}</td>
-                      <td className="num">{fmtI(stats.i.max, stats.adcMillivolts)}</td>
-                      <td className="num">{fmtI(stats.i.std, stats.adcMillivolts)}</td>
-                    </tr>
-                    <tr>
-                      <td style={{ color: 'var(--metric-power)' }}>Real Power (W)</td>
-                      <td className="num">{stats.p.min.toFixed(2)}</td>
-                      <td className="num">{stats.p.mean.toFixed(2)}</td>
-                      <td className="num">{stats.p.max.toFixed(2)}</td>
-                      <td className="num">{stats.p.std.toFixed(2)}</td>
-                    </tr>
-                    <tr>
-                      <td>Power Factor</td>
-                      <td className="num">{stats.pf.min.toFixed(3)}</td>
-                      <td className="num">{stats.pf.mean.toFixed(3)}</td>
-                      <td className="num">{stats.pf.max.toFixed(3)}</td>
-                      <td className="num">{stats.pf.std.toFixed(3)}</td>
-                    </tr>
-                    <tr>
-                      <td style={{ color: 'var(--metric-freq)' }}>Mains Freq (Hz)</td>
-                      <td className="num">{stats.freq ? stats.freq.min.toFixed(3) : '—'}</td>
-                      <td className="num">{stats.freq ? stats.freq.mean.toFixed(3) : '—'}</td>
-                      <td className="num">{stats.freq ? stats.freq.max.toFixed(3) : '—'}</td>
-                      <td className="num">{stats.freq ? `${(stats.freq.std * 1000).toFixed(1)} mHz` : '—'}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </>
             )}
           </div>
         ) : leftTab === 'harmonics' ? (
           <div className="stats-body">
             {!spectral || spectral.nFft === 0 ? (
               <div className="stats-empty">
-                No raw waveform data yet — start LIVE, record in REC, or take a SINGLE capture to inspect harmonics and spectral peaks.
+                No recording data yet — click REC (or press Space) to inspect harmonics and spectral peaks.
               </div>
             ) : (
               <>
@@ -752,7 +484,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     title={
                       spectral.scope === 'viewport'
                         ? 'Harmonics & peaks computed over the currently visible/zoomed graph viewport'
-                        : 'Harmonics & peaks computed over the retained buffer'
+                        : 'Harmonics & peaks computed over the recorded buffer'
                     }
                   >
                     {spectral.scope === 'viewport' ? 'VIEWPORT' : 'BUFFER'}
@@ -1077,14 +809,14 @@ export const BottomDock: React.FC<BottomDockProps> = ({
         )}
       </div>
 
-      {/* Right panel: Quick Capture / Device Info / USB Console Inspector */}
+      {/* Right panel: Recorder Settings / Device Info / USB Console */}
       <div className="instrument-panel">
         <div className="instrument-header">
           <div className="seg-group" role="tablist">
             <button
               className={`seg-btn ${tab === 'capture' ? 'active' : ''}`}
               onClick={() => setTab('capture')}
-              title="Sample rate, oversampling, burst size, roll window, and quick device dialogs"
+              title="Sample rate, hardware oversampling, and device configuration dialogs"
             >
               CAPTURE
             </button>
@@ -1111,7 +843,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 onClick={onRefreshStatus}
                 title="Re-query device status and ADC registers"
               >
-                ↻ REFRESH
+                REFRESH
               </button>
             )}
           </div>
@@ -1126,14 +858,16 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   <select
                     className="select"
                     value={captureOpts.rate_hz}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const rate = Number(e.target.value);
                       onChangeCaptureOpts({
                         ...captureOpts,
-                        rate_hz: Number(e.target.value),
+                        rate_hz: rate,
+                        count: Math.max(64, Math.min(4096, Math.round(rate * 0.04))),
                         mode: 'll',
                         sclk_hz: 26666667,
-                      })
-                    }
+                      });
+                    }}
                     title="Simultaneous output sample rate per channel (lower rates enable higher hardware OSR and lower current noise floor)"
                   >
                     <option value={5000}>5 kSPS (64× OSR · ~7 mA floor)</option>
@@ -1143,41 +877,6 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     <option value={50000}>50 kSPS (5× OSR · ~23 mA floor)</option>
                     <option value={80000}>80 kSPS (2× OSR · gapless max)</option>
                     <option value={100000}>100 kSPS (1× · near ceiling)</option>
-                    <option value={125000}>125 kSPS (stress test · may drop)</option>
-                    <option value={150000}>150 kSPS (stress test · will drop)</option>
-                    <option value={250000}>250 kSPS (burst FFT only)</option>
-                    <option value={0}>MAX (~428 kSPS burst only)</option>
-                  </select>
-                </div>
-
-                <div className="field">
-                  <label>Burst Sample Pairs</label>
-                  <select
-                    className="select"
-                    value={captureOpts.count}
-                    onChange={(e) => onChangeCaptureOpts({ ...captureOpts, count: Number(e.target.value) })}
-                    title="Number of simultaneous V+I sample pairs per single-shot or burst capture (up to 262,144 pairs in ESP32-S3 PSRAM)"
-                  >
-                    {[200, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144].map((n) => (
-                      <option key={n} value={n}>{n.toLocaleString()} pairs ({((n * 4) / 1024).toFixed(n < 256 ? 1 : 0)} KiB)</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="field">
-                  <label>Burst Poll Interval</label>
-                  <select
-                    className="select"
-                    value={liveIntervalMs}
-                    onChange={(e) => onChangeLiveInterval(Number(e.target.value))}
-                    title="Delay between consecutive captures in non-streaming LIVE burst modes (TIME / FFT / SPLIT)"
-                  >
-                    <option value={0}>Max (0 ms)</option>
-                    <option value={50}>50 ms</option>
-                    <option value={100}>100 ms</option>
-                    <option value={250}>250 ms</option>
-                    <option value={500}>500 ms</option>
-                    <option value={1000}>1.0 s</option>
                   </select>
                 </div>
 
@@ -1189,36 +888,10 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     onChange={(e) =>
                       onChangeCaptureOpts({ ...captureOpts, osr: Number(e.target.value) })
                     }
-                    title="Core-1 IRAM LL-2SDO boxcar oversampling reduces AMC3302 aliased noise before decimation"
+                    title="Core-1 IRAM LL-2SDO boxcar oversampling averages raw ADC conversions before decimation to lower noise floor"
                   >
                     <option value={0}>Auto (max 0-drop: 2×@80k .. 64×@5k)</option>
                     <option value={1}>Off — 1× Raw (unaveraged)</option>
-                  </select>
-                </div>
-
-                <div className="field">
-                  <label>Roll Wave Max Window</label>
-                  <select
-                    className="select"
-                    value={rollWaveMaxSec}
-                    onChange={(e) => onChangeRollWaveMaxSec(Number(e.target.value) as RollWaveMaxSec)}
-                    title="Maximum timebase selectable in ROLL WAVE scope view (auto-sizes the browser Uint16 ring buffer)"
-                  >
-                    {ROLL_WAVE_MAX_SEC_OPTIONS.map((sec) => {
-                      const estRate = rollWave?.sampleRateHz || captureOpts.rate_hz || 80000;
-                      const estPts = sec * estRate;
-                      const ptsLbl =
-                        estPts >= 1_000_000
-                          ? `${(estPts / 1_000_000).toFixed(1)}M`
-                          : `${Math.round(estPts / 1000)}k`;
-                      const estMb = calcRollWaveBudgetMb(sec, estRate);
-                      return (
-                        <option key={sec} value={sec}>
-                          {sec >= 60 ? `${sec / 60} min (${sec}s)` : `${sec} s`}
-                          {sec === 30 ? ' · Default' : ''} ({ptsLbl} pts · ~{estMb} MB)
-                        </option>
-                      );
-                    })}
                   </select>
                 </div>
               </div>
@@ -1227,9 +900,9 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 <button
                   className="btn"
                   onClick={onResetCaptureDefaults}
-                  title="Restore default capture & rolling view settings (80 kSPS, 2× Auto OSR, ROLL WAVE + FFT)"
+                  title="Restore default recorder settings (80 kSPS, Auto OSR, 256 MB Ring, +FFT)"
                 >
-                  ↺ Capture Defaults
+                  Reset Defaults
                 </button>
                 <button
                   className="btn"

@@ -26,7 +26,6 @@ import {
   WaveFieldKey,
 } from '../lib/export';
 import { formatDurationSec } from '../lib/stats';
-import { StoredRollSubMode } from '../lib/storage';
 import { isWebSerialSupported, SigCapTransport } from '../lib/transport';
 import {
   AdcRegsResponse,
@@ -44,7 +43,7 @@ import {
   WifiNetwork,
   WifiStatus,
 } from '../lib/types';
-import { GraphViewMode, ModalId } from './TopMenuBar';
+import { ModalId } from './TopMenuBar';
 
 interface ModalsProps {
   activeModal: ModalId;
@@ -60,8 +59,6 @@ interface ModalsProps {
   yScaleMode: YScaleMode;
   manualY: ManualYBounds;
   adcMillivolts: boolean;
-  graphView: GraphViewMode;
-  rollSubMode: StoredRollSubMode;
   exportData: ExportDataBundle;
   onChangeYScaleMode: (m: YScaleMode) => void;
   onChangeManualY: (next: ManualYBounds) => void;
@@ -108,8 +105,6 @@ export const Modals: React.FC<ModalsProps> = ({
   yScaleMode,
   manualY,
   adcMillivolts,
-  graphView,
-  rollSubMode,
   exportData,
   onChangeYScaleMode,
   onChangeManualY,
@@ -209,8 +204,6 @@ export const Modals: React.FC<ModalsProps> = ({
       )}
       {activeModal === 'export' && (
         <ExportModal
-          graphView={graphView}
-          rollSubMode={rollSubMode}
           exportData={exportData}
           onLog={onLog}
           onClose={onClose}
@@ -1406,9 +1399,9 @@ const AboutModal: React.FC<{ onClose: () => void }> = ({ onClose }) => (
         <table className="kv-table">
           <tbody>
             <tr><td>Ctrl+K / Cmd+K</td><td>Open Connect USB / Network dialog</td></tr>
-            <tr><td>Space</td><td>Toggle Live Continuous Capture</td></tr>
-            <tr><td>S</td><td>Trigger Single Capture</td></tr>
-            <tr><td>Wheel / Drag / Dbl-Click</td><td>Zoom X / Pan X / Reset Graph Fit</td></tr>
+            <tr><td>Space</td><td>Start / Stop Recording</td></tr>
+            <tr><td>Wheel / Drag / Shift+Drag</td><td>Zoom X / Select X Range / Pan X</td></tr>
+            <tr><td>Double-Click</td><td>Reset X Zoom to 100% (Roll Mode)</td></tr>
           </tbody>
         </table>
       </div>
@@ -1914,33 +1907,10 @@ const AxisModal: React.FC<{
 
 /* ── 9. Export Data Modal ──────────────────────────────────────────────── */
 
-function pickDefaultExportSource(
-  graphView: GraphViewMode,
-  rollSubMode: StoredRollSubMode,
-  data: ExportDataBundle,
-): ExportSourceId {
-  const hasRecWave = (data.recWave?.length ?? 0) > 0;
-  const hasRecTrend = data.recHistory.length > 0;
-  const hasRollWave = (data.rollWave?.length ?? 0) > 0;
-  const hasRollTrend = data.rollHistory.length > 0;
-  const hasCapture = (data.rawDataset?.vVolts.length ?? 0) > 0;
-
-  if (graphView === 'rec') {
-    if (hasRecWave) return 'rec_wave';
-    if (hasRecTrend) return 'rec_trend';
-  }
-  if (graphView === 'roll') {
-    if (rollSubMode === 'wave' && hasRollWave) return 'roll_wave';
-    if (rollSubMode === 'trend' && hasRollTrend) return 'roll_trend';
-    if (hasRollWave) return 'roll_wave';
-    if (hasRollTrend) return 'roll_trend';
-  }
-  if (hasCapture) return 'capture_wave';
-  if (hasRecWave) return 'rec_wave';
-  if (hasRollWave) return 'roll_wave';
-  if (hasRollTrend) return 'roll_trend';
-  if (hasRecTrend) return 'rec_trend';
-  return 'capture_wave';
+function pickDefaultExportSource(data: ExportDataBundle): ExportSourceId {
+  if ((data.recWave?.length ?? 0) > 0) return 'rec_wave';
+  if (data.recHistory.length > 0) return 'rec_trend';
+  return 'rec_wave';
 }
 
 function makeDefaultFilename(src: ExportSourceId, scope: ExportScope, filt: ExportFilterMode, delim: ExportDelimiter): string {
@@ -1955,21 +1925,19 @@ function makeDefaultFilename(src: ExportSourceId, scope: ExportScope, filt: Expo
 }
 
 const ExportModal: React.FC<{
-  graphView: GraphViewMode;
-  rollSubMode: StoredRollSubMode;
   exportData: ExportDataBundle;
   onLog: ModalsProps['onLog'];
   onClose: () => void;
-}> = ({ graphView, rollSubMode, exportData, onLog, onClose }) => {
+}> = ({ exportData, onLog, onClose }) => {
   const initialSrc = useMemo(
-    () => pickDefaultExportSource(graphView, rollSubMode, exportData),
+    () => pickDefaultExportSource(exportData),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
 
   const [cfg, setCfg] = useState<ExportConfig>(() => ({
     source: initialSrc,
-    scope: graphView === 'rec' || (graphView === 'roll' && rollSubMode === 'wave') ? 'viewport' : 'buffer',
+    scope: 'viewport',
     filterMode: exportData.filterCfg.enabled ? 'filtered' : 'raw',
     delimiter: ',',
     lineEnding: '\n',
@@ -2086,11 +2054,8 @@ const ExportModal: React.FC<{
   };
 
   const sources: Array<{ id: ExportSourceId; label: string; count: number }> = [
-    { id: 'rec_wave', label: 'REC Raw Waveform', count: exportData.recWave?.length ?? 0 },
-    { id: 'rec_trend', label: 'REC Overview Trend', count: exportData.recHistory.length },
-    { id: 'roll_wave', label: 'Rolling Scope Waveform', count: exportData.rollWave?.length ?? 0 },
-    { id: 'roll_trend', label: 'Rolling Scope Trend', count: exportData.rollHistory.length },
-    { id: 'capture_wave', label: `Latest Capture${exportData.rawDataset ? ` #${exportData.rawDataset.id}` : ''}`, count: exportData.rawDataset?.vVolts.length ?? 0 },
+    { id: 'rec_wave', label: 'Recorded Raw Waveform', count: exportData.recWave?.length ?? 0 },
+    { id: 'rec_trend', label: 'Recorded Overview Trend', count: exportData.recHistory.length },
   ];
 
   return (

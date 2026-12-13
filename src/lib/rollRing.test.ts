@@ -1,48 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import { generateDemoDataset } from './dsp';
 import {
-  calcRollWaveBudgetMb,
-  clampRollWaveWindowMs,
   computePinnedSampleRange,
-  DEFAULT_ROLL_WAVE_MAX_SEC,
-  getRollWavePresets,
   RollWaveRing,
   zoomFromPinnedRange,
   zoomFromRollingSpan,
 } from './rollRing';
 import { DEFAULT_WORKBENCH_PREFS, sanitizePrefs } from './storage';
 
-describe('Roll wave max window settings & budget', () => {
-  it('defaults to 30s max with clean toolbar presets up to 30s', () => {
-    expect(DEFAULT_ROLL_WAVE_MAX_SEC).toBe(30);
-    expect(DEFAULT_WORKBENCH_PREFS.rollWaveMaxSec).toBe(30);
-    expect(getRollWavePresets(30)).toEqual([100, 250, 1000, 5000, 10000, 30000]);
-    expect(getRollWavePresets(5)).toEqual([100, 250, 1000, 2000, 5000]);
-    expect(getRollWavePresets(120)).toEqual([100, 250, 1000, 5000, 10000, 30000, 60000, 120000]);
-  });
-
-  it('clamps active roll wave window when max window shrinks', () => {
-    expect(clampRollWaveWindowMs(30000, 30)).toBe(30000);
-    expect(clampRollWaveWindowMs(30000, 10)).toBe(10000);
-    expect(clampRollWaveWindowMs(60000, 5)).toBe(5000);
-    expect(clampRollWaveWindowMs(250, 5)).toBe(250);
-  });
-
-  it('auto-sizes Uint16 ring RAM budget to cover max window with slab headroom', () => {
-    // 30s @ 80 kSPS = 2.4M pairs * 4 B = 9.16 MiB -> ceil(9.16) + 2 = 12 MiB
-    expect(calcRollWaveBudgetMb(30, 80000)).toBe(12);
-    // 30s @ 10 kSPS = 300k pairs * 4 B = 1.14 MiB -> floor at 4 MiB
-    expect(calcRollWaveBudgetMb(30, 10000)).toBe(4);
-    // 120s @ 80 kSPS = 9.6M pairs * 4 B = 36.6 MiB -> 39 MiB
-    expect(calcRollWaveBudgetMb(120, 80000)).toBe(39);
-  });
-
-  it('sanitizes persisted rollWaveMaxSec and clamps rollWaveWindowMs', () => {
+describe('Workbench prefs & REC viewport helpers', () => {
+  it('sanitizes recorder preferences cleanly and migrates legacy yScaleModeWave', () => {
     const def = sanitizePrefs({});
-    expect(def.rollWaveMaxSec).toBe(30);
-    const clamped = sanitizePrefs({ rollWaveMaxSec: 10, rollWaveWindowMs: 30000 });
-    expect(clamped.rollWaveMaxSec).toBe(10);
-    expect(clamped.rollWaveWindowMs).toBe(10000);
+    expect(def.recBudgetMb).toBe(256);
+    expect(def.yScaleMode).toBe(DEFAULT_WORKBENCH_PREFS.yScaleMode);
+    const migrated = sanitizePrefs({ yScaleModeWave: 'fit', recBudgetMb: 512, recShowFft: false });
+    expect(migrated.yScaleMode).toBe('fit');
+    expect(migrated.recBudgetMb).toBe(512);
+    expect(migrated.recShowFft).toBe(false);
   });
 });
 

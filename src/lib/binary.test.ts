@@ -388,24 +388,23 @@ describe('DSP metrics & FFT', () => {
     expect(mm.iMax).toBeCloseTo(expectedSpikeMv, 2);
   });
 
-  it('sanitizes stored workbench preferences safely and defaults to ROLL view', () => {
+  it('sanitizes stored recorder workbench preferences safely', () => {
     const def = sanitizePrefs(null);
-    expect(def.graphView).toBe('roll');
-    expect(def.rollSubMode).toBe('wave');
+    expect(def.recBudgetMb).toBe(256);
+    expect(def.recShowFft).toBe(true);
     expect(def.captureOpts.rate_hz).toBe(80000);
     expect(def.autoReconnect).toBe(true);
 
     const parsed = sanitizePrefs({
-      graphView: 'bogus',
-      rollWaveWindowMs: 5000,
-      captureOpts: { count: 16384, rate_hz: 20000, osr: 0 },
+      recBudgetMb: 512,
+      yScaleMode: 'bogus',
+      captureOpts: { rate_hz: 20000, osr: 0 },
       lastNetworkHost: ' 10.0.3.166 ',
       wasConnectedNetwork: true,
       autoReconnect: false,
     });
-    expect(parsed.graphView).toBe(DEFAULT_WORKBENCH_PREFS.graphView);
-    expect(parsed.rollWaveWindowMs).toBe(5000);
-    expect(parsed.captureOpts.count).toBe(16384);
+    expect(parsed.yScaleMode).toBe(DEFAULT_WORKBENCH_PREFS.yScaleMode);
+    expect(parsed.recBudgetMb).toBe(512);
     expect(parsed.captureOpts.rate_hz).toBe(20000);
     expect(parsed.lastNetworkHost).toBe('10.0.3.166');
     expect(parsed.wasConnectedNetwork).toBe(true);

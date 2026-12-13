@@ -563,6 +563,46 @@ html, body, #root {
   flex-wrap: wrap;
 }
 
+.toolbar-sections {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 2px 0;
+}
+
+.toolbar-section {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding-right: 9px;
+  border-right: 1px solid var(--border-divider);
+}
+
+.toolbar-section:last-child {
+  padding-right: 0;
+  border-right: none;
+}
+
+.toolbar-section-label {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  line-height: 1;
+  user-select: none;
+}
+
+.toolbar-section-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
 .btn {
   display: inline-flex;
   align-items: center;

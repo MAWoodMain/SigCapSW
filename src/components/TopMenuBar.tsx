@@ -2,13 +2,13 @@ import React, { useEffect, useRef, useState } from 'react';
 import { CaptureOptions, TransportKind } from '../lib/types';
 
 export type ModalId = 'none' | 'connect' | 'wifi' | 'adc' | 'cal' | 'filter' | 'axis' | 'export' | 'diag' | 'about';
-export type GraphViewMode = 'time' | 'fft' | 'split' | 'roll' | 'rec';
 
 interface TopMenuBarProps {
   transportKind: TransportKind;
   transportLabel: string;
   liveRunning: boolean;
-  graphView: GraphViewMode;
+  recShowFft: boolean;
+  recSyncOverview: boolean;
   acCoupling: boolean;
   adcMillivolts: boolean;
   filterEnabled: boolean;
@@ -17,16 +17,17 @@ interface TopMenuBarProps {
   highContrast: boolean;
   colorblind: boolean;
   dockCollapsed: boolean;
-  hasDataset: boolean;
+  hasData: boolean;
   onOpenModal: (m: ModalId) => void;
   onDisconnect: () => void;
   onStartDemo: () => void;
   onToggleLive: () => void;
-  onSingleCapture: () => void;
-  onApplyPreset: (preset: Partial<CaptureOptions>, opts?: { liveIntervalMs?: number; viewMode?: GraphViewMode; startLive?: boolean }) => void;
+  onClearRec: () => void;
+  onApplyPreset: (preset: Partial<CaptureOptions>, opts?: { startLive?: boolean }) => void;
   onResetCaptureDefaults: () => void;
   onExportCsv: () => void;
-  onSetGraphView: (v: GraphViewMode) => void;
+  onToggleShowFft: () => void;
+  onToggleSyncOverview: () => void;
   onToggleAc: () => void;
   onToggleAdcMv: () => void;
   onToggleFilter: () => void;
@@ -41,7 +42,8 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
   transportKind,
   transportLabel,
   liveRunning,
-  graphView,
+  recShowFft,
+  recSyncOverview,
   acCoupling,
   adcMillivolts,
   filterEnabled,
@@ -50,16 +52,17 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
   highContrast,
   colorblind,
   dockCollapsed,
-  hasDataset,
+  hasData,
   onOpenModal,
   onDisconnect,
   onStartDemo,
   onToggleLive,
-  onSingleCapture,
+  onClearRec,
   onApplyPreset,
   onResetCaptureDefaults,
   onExportCsv,
-  onSetGraphView,
+  onToggleShowFft,
+  onToggleSyncOverview,
   onToggleAc,
   onToggleAdcMv,
   onToggleFilter,
@@ -143,7 +146,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                 style={{ textDecoration: 'none' }}
                 onClick={() => setOpenMenu(null)}
               >
-                <span>Flash Latest Firmware (USB-C) ↗</span>
+                <span>Flash Latest Firmware (USB-C)</span>
               </a>
               <div className="menu-sep" />
               <button className="menu-item" disabled={!connected} onClick={act(onDisconnect)}>
@@ -165,65 +168,59 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
           {openMenu === 'capture' && (
             <div className="menu-dropdown">
               <button className="menu-item" disabled={!connected} onClick={act(onToggleLive)}>
-                <span>{liveRunning ? 'Stop Live Sweep' : 'Start Live Sweep'}</span>
+                <span>{liveRunning ? 'Stop Recording' : 'Start Recording'}</span>
                 <span className="menu-item-shortcut">Space</span>
               </button>
-              <button className="menu-item" disabled={!connected} onClick={act(onSingleCapture)}>
-                <span>Single Capture</span>
-                <span className="menu-item-shortcut">S</span>
+              <button className="menu-item" disabled={!hasData} onClick={act(onClearRec)}>
+                <span>Clear Recording Buffer</span>
               </button>
               <div className="menu-sep" />
-              <div className="menu-section-label">Presets</div>
+              <div className="menu-section-label">Sample Rate Presets</div>
               <button
                 className="menu-item"
                 onClick={act(() =>
-                  onApplyPreset(
-                    { count: 3200, rate_hz: 80000, mode: 'll', sclk_hz: 26666667 },
-                    { liveIntervalMs: 0, viewMode: 'roll', startLive: true },
-                  ),
+                  onApplyPreset({ rate_hz: 5000, mode: 'll', sclk_hz: 26666667, osr: 0 }, { startLive: true }),
                 )}
               >
-                <span>Gapless NILM Stream (80 kSPS · 0-drop max)</span>
+                <span>5 kSPS · 64× OSR (Lowest noise ~7 mA)</span>
               </button>
               <button
                 className="menu-item"
                 onClick={act(() =>
-                  onApplyPreset(
-                    { count: 4000, rate_hz: 100000, mode: 'll', sclk_hz: 26666667 },
-                    { liveIntervalMs: 0, viewMode: 'roll', startLive: true },
-                  ),
+                  onApplyPreset({ rate_hz: 10000, mode: 'll', sclk_hz: 26666667, osr: 0 }, { startLive: true }),
                 )}
               >
-                <span>High-Rate Stream (100 kSPS · 391 KiB/s)</span>
+                <span>10 kSPS · 34× OSR (Low noise ~9 mA)</span>
               </button>
               <button
                 className="menu-item"
                 onClick={act(() =>
-                  onApplyPreset(
-                    { count: 400, rate_hz: 10000, mode: 'll', sclk_hz: 26666667 },
-                    { liveIntervalMs: 0, viewMode: 'roll', startLive: true },
-                  ),
+                  onApplyPreset({ rate_hz: 20000, mode: 'll', sclk_hz: 26666667, osr: 0 }, { startLive: true }),
                 )}
               >
-                <span>Low-BW Rolling (10 kSPS · 40 KiB/s)</span>
+                <span>20 kSPS · 17× OSR (~13 mA floor)</span>
               </button>
               <button
                 className="menu-item"
-                onClick={act(() => onApplyPreset({ count: 8192, rate_hz: 250000, mode: 'll', sclk_hz: 26666667 }))}
+                onClick={act(() =>
+                  onApplyPreset({ rate_hz: 40000, mode: 'll', sclk_hz: 26666667, osr: 0 }, { startLive: true }),
+                )}
               >
-                <span>High-BW Burst FFT (250 kSPS)</span>
+                <span>40 kSPS · 7× OSR (~20 mA floor)</span>
               </button>
               <button
                 className="menu-item"
-                onClick={act(() => onApplyPreset({ count: 16384, rate_hz: 0, mode: 'll', sclk_hz: 26666667 }))}
+                onClick={act(() =>
+                  onApplyPreset({ rate_hz: 80000, mode: 'll', sclk_hz: 26666667, osr: 0 }, { startLive: true }),
+                )}
               >
-                <span>Max Burst (~428 kSPS)</span>
+                <span>80 kSPS · 2× OSR (Gapless max · NILM)</span>
               </button>
               <div className="menu-sep" />
               <button className="menu-item" onClick={act(onResetCaptureDefaults)}>
-                <span>Reset to Default Capture Settings</span>
+                <span>Reset Default Settings</span>
               </button>
-              <button className="menu-item" disabled={!hasDataset} onClick={act(onExportCsv)}>
+              <button className="menu-item" disabled={!hasData} onClick={act(onExportCsv)}>
                 <span>Export Data (CSV / TSV)…</span>
               </button>
             </div>
@@ -270,24 +267,18 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
           </button>
           {openMenu === 'display' && (
             <div className="menu-dropdown">
-              <div className="menu-section-label">Graph Layout</div>
-              {(['time', 'fft', 'split', 'roll', 'rec'] as GraphViewMode[]).map((m) => (
-                <button key={m} className="menu-item" onClick={act(() => onSetGraphView(m))}>
-                  <span>
-                    <span className="menu-item-check">{graphView === m ? '✓' : ''}</span>
-                    {m === 'time'
-                      ? 'Time-Domain Waveform'
-                      : m === 'fft'
-                        ? 'FFT Spectrum'
-                        : m === 'split'
-                          ? 'Split (Time + FFT)'
-                          : m === 'roll'
-                            ? 'Rolling Scope (Real-Time)'
-                            : 'Long-Duration Recorder (REC)'}
-                  </span>
-                </button>
-              ))}
-              <div className="menu-sep" />
+              <button className="menu-item" onClick={act(onToggleShowFft)}>
+                <span>
+                  <span className="menu-item-check">{recShowFft ? '✓' : ''}</span>
+                  Show FFT Spectrum Pane
+                </span>
+              </button>
+              <button className="menu-item" onClick={act(onToggleSyncOverview)}>
+                <span>
+                  <span className="menu-item-check">{recSyncOverview ? '✓' : ''}</span>
+                  Sync Overview X to Raw Zoom
+                </span>
+              </button>
               <button className="menu-item" onClick={act(onToggleAc)}>
                 <span>
                   <span className="menu-item-check">{acCoupling ? '✓' : ''}</span>
@@ -357,9 +348,8 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
           {openMenu === 'help' && (
             <div className="menu-dropdown">
               <button className="menu-item" onClick={act(() => onOpenModal('about'))}>
-                <span>About SigCap &amp; Links…</span>
+                <span>About SigCap &amp; Shortcuts</span>
               </button>
-              <div className="menu-sep" />
               <a
                 className="menu-item"
                 href="https://mawoodmain.github.io/SigCapFW/"
@@ -368,17 +358,27 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                 style={{ textDecoration: 'none' }}
                 onClick={() => setOpenMenu(null)}
               >
-                <span>Web Firmware Flasher (USB-C) ↗</span>
+                <span>Web Firmware Flasher</span>
               </a>
               <a
                 className="menu-item"
-                href="https://github.com/MAWoodMain/SigCapFW/releases"
+                href="https://github.com/MAWoodMain/SigCapSW"
                 target="_blank"
                 rel="noreferrer"
                 style={{ textDecoration: 'none' }}
                 onClick={() => setOpenMenu(null)}
               >
-                <span>Firmware Releases (SigCapFW) ↗</span>
+                <span>SigCapSW Repository</span>
+              </a>
+              <a
+                className="menu-item"
+                href="https://github.com/MAWoodMain/SigCapFW"
+                target="_blank"
+                rel="noreferrer"
+                style={{ textDecoration: 'none' }}
+                onClick={() => setOpenMenu(null)}
+              >
+                <span>SigCapFW Repository</span>
               </a>
               <a
                 className="menu-item"
@@ -388,7 +388,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                 style={{ textDecoration: 'none' }}
                 onClick={() => setOpenMenu(null)}
               >
-                <span>Hardware Design (SigCapHW) ↗</span>
+                <span>SigCapHW Schematic</span>
               </a>
             </div>
           )}
@@ -396,9 +396,13 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
       </div>
 
       <div className="menubar-right">
-        <button className="conn-pill" onClick={() => onOpenModal('connect')} title="Manage USB & Network connections">
+        <button
+          className="conn-pill"
+          onClick={() => onOpenModal('connect')}
+          title="Connection settings (Ctrl+K)"
+        >
           <span className={`status-dot ${dotClass}`} />
-          <span>{connected ? transportLabel : 'Not Connected — Click to Connect'}</span>
+          <span>{transportLabel}</span>
         </button>
       </div>
     </header>

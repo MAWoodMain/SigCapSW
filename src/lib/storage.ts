@@ -1,39 +1,18 @@
 import { DEFAULT_MANUAL_Y, ManualYBounds, YScaleMode } from './axis';
-import {
-  clampRollWaveWindowMs,
-  DEFAULT_ROLL_WAVE_MAX_SEC,
-  ROLL_WAVE_MAX_SEC_OPTIONS,
-  ROLL_WAVE_WINDOWS_MS,
-  RollWaveMaxSec,
-  RollWaveWindowMs,
-  WAVE_BUDGET_MB_OPTIONS,
-  WaveBudgetMb,
-} from './rollRing';
+import { WAVE_BUDGET_MB_OPTIONS, WaveBudgetMb } from './rollRing';
 import { TREND_INTERVALS_MS, TrendIntervalMs } from './trend';
 import { CaptureOptions } from './types';
 
-export type StoredGraphView = 'time' | 'fft' | 'split' | 'roll' | 'rec';
-export type StoredRollSubMode = 'trend' | 'wave';
-export type StoredRollTrendSec = 10 | 30 | 60 | 300;
 export type StoredFftScope = 'viewport' | 'buffer';
 
 export interface WorkbenchPrefs {
   captureOpts: CaptureOptions;
-  liveIntervalMs: number;
-  graphView: StoredGraphView;
-  rollSubMode: StoredRollSubMode;
-  rollWindowSec: StoredRollTrendSec;
-  rollWaveWindowMs: RollWaveWindowMs;
-  rollWaveMaxSec: RollWaveMaxSec;
   trendIntervalMs: TrendIntervalMs;
   trendCycleLock: boolean;
   recBudgetMb: WaveBudgetMb;
   recStopWhenFull: boolean;
   recShowFft: boolean;
   recSyncOverview: boolean;
-  rollShowFft: boolean;
-  rollShowP: boolean;
-  rollShowF: boolean;
   showV: boolean;
   showI: boolean;
   showP: boolean;
@@ -42,8 +21,7 @@ export interface WorkbenchPrefs {
   absTimeAxis: boolean;
   acCoupling: boolean;
   adcMillivolts: boolean;
-  yScaleModeWave: YScaleMode;
-  yScaleModeRoll: YScaleMode;
+  yScaleMode: YScaleMode;
   manualY: ManualYBounds;
   dockCollapsed: boolean;
   autoReconnect: boolean;
@@ -52,42 +30,30 @@ export interface WorkbenchPrefs {
 }
 
 export const DEFAULT_CAPTURE_OPTS: CaptureOptions = {
-  count: 4096,
+  count: 3200,
   rate_hz: 80000,
   mode: 'll',
   sclk_hz: 26666667,
   osr: 0,
 };
 
-export const DEFAULT_LIVE_INTERVAL_MS = 500;
-
 export const DEFAULT_WORKBENCH_PREFS: WorkbenchPrefs = {
   captureOpts: { ...DEFAULT_CAPTURE_OPTS },
-  liveIntervalMs: DEFAULT_LIVE_INTERVAL_MS,
-  graphView: 'roll',
-  rollSubMode: 'wave',
-  rollWindowSec: 30,
-  rollWaveWindowMs: 250,
-  rollWaveMaxSec: DEFAULT_ROLL_WAVE_MAX_SEC,
   trendIntervalMs: 40,
   trendCycleLock: true,
   recBudgetMb: 256,
   recStopWhenFull: false,
-  recShowFft: false,
+  recShowFft: true,
   recSyncOverview: false,
-  rollShowFft: true,
-  rollShowP: true,
-  rollShowF: false,
   showV: true,
   showI: true,
-  showP: false,
+  showP: true,
   fftLog: true,
   fftScope: 'viewport',
   absTimeAxis: false,
   acCoupling: false,
   adcMillivolts: false,
-  yScaleModeWave: 'sym',
-  yScaleModeRoll: 'zero',
+  yScaleMode: 'sym',
   manualY: { ...DEFAULT_MANUAL_Y },
   dockCollapsed: false,
   autoReconnect: true,
@@ -97,9 +63,6 @@ export const DEFAULT_WORKBENCH_PREFS: WorkbenchPrefs = {
 
 export const LS_PREFS_KEY = 'sigcap.prefs.v1';
 
-const VALID_VIEWS: StoredGraphView[] = ['time', 'fft', 'split', 'roll', 'rec'];
-const VALID_SUBMODES: StoredRollSubMode[] = ['trend', 'wave'];
-const VALID_TREND_SECS: StoredRollTrendSec[] = [10, 30, 60, 300];
 const VALID_YMODES: YScaleMode[] = ['sym', 'zero', 'fit', 'lock'];
 const VALID_FFT_SCOPES: StoredFftScope[] = ['viewport', 'buffer'];
 
@@ -121,15 +84,11 @@ export function sanitizePrefs(raw: unknown): WorkbenchPrefs {
   const rawCap = (r.captureOpts && typeof r.captureOpts === 'object'
     ? r.captureOpts
     : {}) as Record<string, unknown>;
+  const rawRate = isFiniteNum(rawCap.rate_hz) ? Math.round(rawCap.rate_hz) : def.captureOpts.rate_hz;
+  const clampedRate = rawRate >= 5000 && rawRate <= 160000 ? rawRate : def.captureOpts.rate_hz;
   const captureOpts: CaptureOptions = {
-    count:
-      isFiniteNum(rawCap.count) && rawCap.count >= 64 && rawCap.count <= 262144
-        ? Math.round(rawCap.count)
-        : def.captureOpts.count,
-    rate_hz:
-      isFiniteNum(rawCap.rate_hz) && rawCap.rate_hz >= 0 && rawCap.rate_hz <= 450000
-        ? Math.round(rawCap.rate_hz)
-        : def.captureOpts.rate_hz,
+    count: Math.max(64, Math.min(4096, Math.round(clampedRate * 0.04))),
+    rate_hz: clampedRate,
     mode: 'll',
     sclk_hz: 26666667,
     osr:
@@ -154,26 +113,6 @@ export function sanitizePrefs(raw: unknown): WorkbenchPrefs {
         : def.manualY.useManualFftDb,
   };
 
-  const graphView = VALID_VIEWS.includes(r.graphView as StoredGraphView)
-    ? (r.graphView as StoredGraphView)
-    : def.graphView;
-  const rollSubMode = VALID_SUBMODES.includes(r.rollSubMode as StoredRollSubMode)
-    ? (r.rollSubMode as StoredRollSubMode)
-    : def.rollSubMode;
-  const rollWindowSec = VALID_TREND_SECS.includes(r.rollWindowSec as StoredRollTrendSec)
-    ? (r.rollWindowSec as StoredRollTrendSec)
-    : def.rollWindowSec;
-  const rollWaveMaxSec = (ROLL_WAVE_MAX_SEC_OPTIONS as readonly number[]).includes(
-    r.rollWaveMaxSec as number,
-  )
-    ? (r.rollWaveMaxSec as RollWaveMaxSec)
-    : def.rollWaveMaxSec;
-  const rawRollWaveWindowMs = (ROLL_WAVE_WINDOWS_MS as readonly number[]).includes(
-    r.rollWaveWindowMs as number,
-  )
-    ? (r.rollWaveWindowMs as RollWaveWindowMs)
-    : def.rollWaveWindowMs;
-  const rollWaveWindowMs = clampRollWaveWindowMs(rawRollWaveWindowMs, rollWaveMaxSec);
   const trendIntervalMs = (TREND_INTERVALS_MS as readonly number[]).includes(
     r.trendIntervalMs as number,
   )
@@ -185,17 +124,11 @@ export function sanitizePrefs(raw: unknown): WorkbenchPrefs {
     ? (r.recBudgetMb as WaveBudgetMb)
     : def.recBudgetMb;
 
+  const rawY = (r.yScaleMode ?? r.yScaleModeWave) as YScaleMode;
+  const yScaleMode = VALID_YMODES.includes(rawY) ? rawY : def.yScaleMode;
+
   return {
     captureOpts,
-    liveIntervalMs:
-      isFiniteNum(r.liveIntervalMs) && r.liveIntervalMs >= 0 && r.liveIntervalMs <= 10000
-        ? Math.round(r.liveIntervalMs)
-        : def.liveIntervalMs,
-    graphView,
-    rollSubMode,
-    rollWindowSec,
-    rollWaveWindowMs,
-    rollWaveMaxSec,
     trendIntervalMs,
     trendCycleLock:
       typeof r.trendCycleLock === 'boolean' ? r.trendCycleLock : def.trendCycleLock,
@@ -203,10 +136,8 @@ export function sanitizePrefs(raw: unknown): WorkbenchPrefs {
     recStopWhenFull:
       typeof r.recStopWhenFull === 'boolean' ? r.recStopWhenFull : def.recStopWhenFull,
     recShowFft: typeof r.recShowFft === 'boolean' ? r.recShowFft : def.recShowFft,
-    recSyncOverview: typeof r.recSyncOverview === 'boolean' ? r.recSyncOverview : def.recSyncOverview,
-    rollShowFft: typeof r.rollShowFft === 'boolean' ? r.rollShowFft : def.rollShowFft,
-    rollShowP: typeof r.rollShowP === 'boolean' ? r.rollShowP : def.rollShowP,
-    rollShowF: typeof r.rollShowF === 'boolean' ? r.rollShowF : def.rollShowF,
+    recSyncOverview:
+      typeof r.recSyncOverview === 'boolean' ? r.recSyncOverview : def.recSyncOverview,
     showV: typeof r.showV === 'boolean' ? r.showV : def.showV,
     showI: typeof r.showI === 'boolean' ? r.showI : def.showI,
     showP: typeof r.showP === 'boolean' ? r.showP : def.showP,
@@ -217,12 +148,7 @@ export function sanitizePrefs(raw: unknown): WorkbenchPrefs {
     absTimeAxis: typeof r.absTimeAxis === 'boolean' ? r.absTimeAxis : def.absTimeAxis,
     acCoupling: typeof r.acCoupling === 'boolean' ? r.acCoupling : def.acCoupling,
     adcMillivolts: typeof r.adcMillivolts === 'boolean' ? r.adcMillivolts : def.adcMillivolts,
-    yScaleModeWave: VALID_YMODES.includes(r.yScaleModeWave as YScaleMode)
-      ? (r.yScaleModeWave as YScaleMode)
-      : def.yScaleModeWave,
-    yScaleModeRoll: VALID_YMODES.includes(r.yScaleModeRoll as YScaleMode)
-      ? (r.yScaleModeRoll as YScaleMode)
-      : def.yScaleModeRoll,
+    yScaleMode,
     manualY,
     dockCollapsed: typeof r.dockCollapsed === 'boolean' ? r.dockCollapsed : def.dockCollapsed,
     autoReconnect: typeof r.autoReconnect === 'boolean' ? r.autoReconnect : def.autoReconnect,
