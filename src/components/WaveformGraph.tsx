@@ -2822,14 +2822,22 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
           )}
 
           <div className="seg-group" role="group" aria-label="Graph view">
-            {(['time', 'fft', 'split', 'roll', 'rec'] as GraphViewMode[]).map((m) => (
+            {(
+              [
+                { id: 'time', title: 'Single-shot / live oscilloscope time-domain waveform view' },
+                { id: 'fft', title: 'Full-pane FFT frequency spectrum view (Hann-windowed RMS)' },
+                { id: 'split', title: 'Split view: time-domain waveform above FFT spectrum' },
+                { id: 'roll', title: 'Live rolling scope view (continuous waveform tape or RMS/Power trend)' },
+                { id: 'rec', title: 'Dedicated long-duration raw waveform & trend recorder (minutes to hours)' },
+              ] as const
+            ).map((m) => (
               <button
-                key={m}
-                className={`seg-btn ${viewMode === m ? 'active' : ''}`}
-                onClick={() => onSetViewMode(m)}
-                title={m === 'rec' ? 'Dedicated long-duration raw waveform & trend recorder (minutes to hours)' : undefined}
+                key={m.id}
+                className={`seg-btn ${viewMode === m.id ? 'active' : ''}`}
+                onClick={() => onSetViewMode(m.id)}
+                title={m.title}
               >
-                {m.toUpperCase()}
+                {m.id.toUpperCase()}
               </button>
             ))}
           </div>
@@ -2887,7 +2895,11 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
                 <button
                   className={`seg-btn ${trendCycleLock ? 'active' : ''}`}
                   onClick={() => setTrendCycleLock((v) => !v)}
-                  title="Cycle-lock overview trend to full AC voltage cycles"
+                  title={
+                    trendCycleLock
+                      ? 'Cycle-locked: integrates exact full AC voltage cycles (zero-crossing to zero-crossing) to eliminate partial-cycle RMS/power ripple'
+                      : 'Fixed-time: integrates fixed millisecond intervals regardless of AC phase'
+                  }
                 >
                   {trendCycleLock ? 'CYC LOCK' : 'FIXED'}
                 </button>
@@ -2979,6 +2991,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
                           setRollWindowSec(sec);
                           setZoom({ start: 0, end: 1 });
                         }}
+                        title={`Show last ${sec >= 60 ? `${sec / 60} minute${sec > 60 ? 's' : ''}` : `${sec} seconds`} on the rolling trend chart`}
                       >
                         {sec >= 60 ? `${sec / 60}m` : `${sec}s`}
                       </button>
@@ -3085,6 +3098,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
             className={`btn ${showV ? 'btn-active' : ''}`}
             style={{ color: showV ? 'var(--metric-voltage)' : undefined }}
             onClick={() => setShowV((v) => !v)}
+            title="Show or hide Voltage (V) trace"
           >
             V
           </button>
@@ -3092,6 +3106,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
             className={`btn ${showI ? 'btn-active' : ''}`}
             style={{ color: showI ? 'var(--metric-current)' : undefined }}
             onClick={() => setShowI((v) => !v)}
+            title="Show or hide Current (I) trace"
           >
             I
           </button>
@@ -3100,6 +3115,11 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
               className={`btn ${(viewMode === 'roll' ? rollShowP : showP) ? 'btn-active' : ''}`}
               style={{ color: (viewMode === 'roll' ? rollShowP : showP) ? 'var(--metric-power)' : undefined }}
               onClick={() => (viewMode === 'roll' ? setRollShowP((v) => !v) : setShowP((v) => !v))}
+              title={
+                viewMode === 'roll'
+                  ? 'Show or hide Real Power (W) trace on trend chart'
+                  : 'Show or hide instantaneous Power (V × I, W) trace'
+              }
             >
               P
             </button>
@@ -3109,13 +3129,21 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
               className={`btn ${rollShowF ? 'btn-active' : ''}`}
               style={{ color: rollShowF ? 'var(--metric-freq)' : undefined }}
               onClick={() => setRollShowF((v) => !v)}
-              title="Toggle live mains frequency trace (Hz)"
+              title="Show or hide live mains frequency (Hz) trace"
             >
               F
             </button>
           )}
           {(viewMode !== 'roll' || rollSubMode === 'wave') && (
-            <button className={`btn ${acCoupling ? 'btn-active' : ''}`} onClick={onToggleAc} title="Subtract DC mean">
+            <button
+              className={`btn ${acCoupling ? 'btn-active' : ''}`}
+              onClick={onToggleAc}
+              title={
+                acCoupling
+                  ? 'AC-coupled: subtracts DC mean from displayed waveform (click for DC-coupled)'
+                  : 'DC-coupled: includes DC offset on displayed waveform (click to subtract DC mean)'
+              }
+            >
               {acCoupling ? 'AC' : 'DC'}
             </button>
           )}
@@ -3123,12 +3151,20 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
             <button
               className={`btn ${absTimeAxis ? 'btn-active' : ''}`}
               onClick={() => setAbsTimeAxis((v) => !v)}
-              title="Toggle X-axis between relative time (REL) and absolute wall-clock time (ABS)"
+              title="Toggle X-axis labels between relative elapsed time (REL T) and absolute wall-clock time (ABS T)"
             >
               {absTimeAxis ? 'ABS T' : 'REL T'}
             </button>
           )}
-          <button className={`btn ${adcMillivolts ? 'btn-active' : ''}`} onClick={onToggleAdcMv} title="Toggle engineering units vs raw ADC input mV">
+          <button
+            className={`btn ${adcMillivolts ? 'btn-active' : ''}`}
+            onClick={onToggleAdcMv}
+            title={
+              adcMillivolts
+                ? 'Showing raw isolated ADC input voltage in mV (click to switch to calibrated V / A / W engineering units)'
+                : 'Showing calibrated engineering units in V / A / W (click to inspect raw ADC input mV)'
+            }
+          >
             {adcMillivolts ? 'ADC mV' : 'ENG'}
           </button>
           <div className="seg-group" role="group" aria-label="DSP Soft Filter">
@@ -3172,14 +3208,22 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
                   </button>
                 </div>
               )}
-              <button className="btn" onClick={() => setFftLog((l) => !l)}>
+              <button
+                className="btn"
+                onClick={() => setFftLog((l) => !l)}
+                title={
+                  fftLog
+                    ? 'FFT Y-axis in logarithmic decibels (20·log10 RMS) — click for linear RMS magnitude'
+                    : 'FFT Y-axis in linear RMS magnitude — click for logarithmic dB scale'
+                }
+              >
                 {fftLog ? 'dB' : 'LIN'}
               </button>
             </>
           )}
-          <button className="btn" onClick={() => zoomStep(0.5)} title="Zoom X in">+</button>
-          <button className="btn" onClick={() => zoomStep(2.0)} title="Zoom X out">−</button>
-          <button className="btn" onClick={resetAllZoom} title="Reset X zoom to 100%">100%</button>
+          <button className="btn" onClick={() => zoomStep(0.5)} title="Zoom X-axis in 2× (or scroll wheel / click-drag a region)">+</button>
+          <button className="btn" onClick={() => zoomStep(2.0)} title="Zoom X-axis out 2× (or scroll wheel down)">−</button>
+          <button className="btn" onClick={resetAllZoom} title="Reset X-axis zoom to 100% full view (or double-click chart)">100%</button>
           <button
             className="btn"
             disabled={

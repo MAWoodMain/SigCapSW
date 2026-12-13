@@ -411,10 +411,12 @@ export const BottomDock: React.FC<BottomDockProps> = ({
         <div className="instrument-panel">
           <div className="instrument-header">
             <div className="instrument-title">
-              <span>STATISTICS, EVENT LOG &amp; INSPECTOR ({logs.length} events)</span>
+              <span>STATISTICS, HARMONICS, EVENT LOG &amp; INSPECTOR ({logs.length} events)</span>
             </div>
             <div className="instrument-controls">
-              <button className="btn" onClick={onToggleCollapse}>▲ EXPAND DOCK</button>
+              <button className="btn" onClick={onToggleCollapse} title="Expand bottom statistics, harmonics, log, and capture inspector dock">
+                ▲ EXPAND DOCK
+              </button>
             </div>
           </div>
         </div>
@@ -441,6 +443,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               role="tab"
               aria-selected={leftTab === 'stats'}
               onClick={() => setLeftTab('stats')}
+              title="Waveform & power statistics (RMS, DC, peak-to-peak, crest factor, P/S/Q, PF, energy, I²t)"
             >
               STATISTICS
             </button>
@@ -449,7 +452,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               role="tab"
               aria-selected={leftTab === 'harmonics'}
               onClick={() => setLeftTab('harmonics')}
-              title="Harmonic Analyzer (THD, H1–H25, phase) and Top-N Spectral Peak Table"
+              title="Harmonic Analyzer (THD, H1–H25, phase, power) and Top-15 Spectral Peak Table"
             >
               HARMONICS &amp; PEAKS
             </button>
@@ -458,6 +461,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               role="tab"
               aria-selected={leftTab === 'log'}
               onClick={() => setLeftTab('log')}
+              title="Live connection, capture, calibration, and stream gap event log"
             >
               EVENT LOG ({logs.length})
             </button>
@@ -501,7 +505,9 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 </div>
               </>
             ) : (
-              <button className="btn" onClick={onClearLogs}>CLEAR</button>
+              <button className="btn" onClick={onClearLogs} title="Clear all entries from the event log">
+                CLEAR
+              </button>
             )}
             <button className="btn" onClick={onToggleCollapse} title="Collapse dock for taller graph">▼ HIDE</button>
           </div>
@@ -548,33 +554,41 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   <table className="stats-table">
                     <thead>
                       <tr>
-                        <th>METRIC</th>
-                        <th className="num" style={{ color: 'var(--metric-voltage)' }}>
+                        <th title="Time-domain waveform metric">METRIC</th>
+                        <th
+                          className="num"
+                          style={{ color: 'var(--metric-voltage)' }}
+                          title={stats.adcMillivolts ? 'Voltage channel raw ADC input (mV)' : 'Isolated voltage channel (V)'}
+                        >
                           VOLTAGE ({stats.adcMillivolts ? 'mV' : 'V'})
                         </th>
-                        <th className="num" style={{ color: 'var(--metric-current)' }}>
+                        <th
+                          className="num"
+                          style={{ color: 'var(--metric-current)' }}
+                          title={stats.adcMillivolts ? 'Current channel raw ADC input (mV)' : 'Isolated shunt current channel (A)'}
+                        >
                           CURRENT ({stats.adcMillivolts ? 'mV' : 'A'})
                         </th>
                       </tr>
                     </thead>
                     <tbody>
                       <tr>
-                        <td>RMS (Total)</td>
+                        <td title="True root-mean-square magnitude including DC component: √(mean(x²))">RMS (Total)</td>
                         <td className="num">{fmtV(stats.v.rms, stats.adcMillivolts)}</td>
                         <td className="num">{fmtI(stats.i.rms, stats.adcMillivolts)}</td>
                       </tr>
                       <tr>
-                        <td>AC RMS (σ)</td>
+                        <td title="AC-coupled RMS (standard deviation σ around the DC mean): √(mean((x − mean)²))">AC RMS (σ)</td>
                         <td className="num">{fmtV(stats.v.acRms, stats.adcMillivolts)}</td>
                         <td className="num">{fmtI(stats.i.acRms, stats.adcMillivolts)}</td>
                       </tr>
                       <tr>
-                        <td>Mean (DC)</td>
+                        <td title="Arithmetic average (DC offset) over the analyzed window">Mean (DC)</td>
                         <td className="num">{fmtV(stats.v.mean, stats.adcMillivolts, true)}</td>
                         <td className="num">{fmtI(stats.i.mean, stats.adcMillivolts, true)}</td>
                       </tr>
                       <tr>
-                        <td>Min / Max</td>
+                        <td title="Minimum and maximum instantaneous sample values in the window">Min / Max</td>
                         <td className="num">
                           {stats.v.min.toFixed(1)} / {stats.v.max >= 0 ? '+' : ''}{stats.v.max.toFixed(1)}
                         </td>
@@ -583,12 +597,12 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                         </td>
                       </tr>
                       <tr>
-                        <td>Peak-to-Peak</td>
+                        <td title="Full peak-to-peak excursion (Max − Min)">Peak-to-Peak</td>
                         <td className="num">{fmtV(stats.v.pkPk, stats.adcMillivolts)}</td>
                         <td className="num">{fmtI(stats.i.pkPk, stats.adcMillivolts)}</td>
                       </tr>
                       <tr>
-                        <td>Crest Factor</td>
+                        <td title="Ratio of peak absolute value to RMS (1.41× for a pure sine; >2.5× for rectifier-capacitor spikes)">Crest Factor</td>
                         <td className="num">{stats.v.crestFactor.toFixed(2)}×</td>
                         <td className="num">{stats.i.crestFactor.toFixed(2)}×</td>
                       </tr>
@@ -598,41 +612,41 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   <table className="stats-table">
                     <thead>
                       <tr>
-                        <th>POWER &amp; TIMING</th>
-                        <th className="num" style={{ color: 'var(--metric-power)' }}>VALUE</th>
+                        <th title="Power, energy, let-through, and grid timing metrics">POWER &amp; TIMING</th>
+                        <th className="num" style={{ color: 'var(--metric-power)' }} title="Computed over the selected scope">VALUE</th>
                       </tr>
                     </thead>
                     <tbody>
                       <tr>
-                        <td>Real Power (P)</td>
+                        <td title="Active (real) power: P = mean(v[k] × i[k])">Real Power (P)</td>
                         <td className="num">{fmtPower(stats.realPowerW, 'W', true)}</td>
                       </tr>
                       <tr>
-                        <td>Apparent / Q</td>
+                        <td title="Apparent Power S = Vrms × Irms and non-active power Q = √(S² − P²)">Apparent / Q</td>
                         <td className="num">
                           {fmtPower(stats.apparentPowerVa, 'VA')} · {fmtPower(stats.reactivePowerVar, 'var')}
                         </td>
                       </tr>
                       <tr>
-                        <td>Power Factor</td>
+                        <td title="True Power Factor (P / S), combining both phase displacement and harmonic distortion">Power Factor</td>
                         <td className="num">{stats.powerFactor.toFixed(3)}</td>
                       </tr>
                       <tr>
-                        <td>Peak Inst. P</td>
+                        <td title="Maximum positive (consumed) and negative (returned) instantaneous power v[k] × i[k]">Peak Inst. P</td>
                         <td className="num">
                           {fmtPower(stats.peakPosPowerW, 'W', true)} / {fmtPower(stats.peakNegPowerW, 'W')}
                         </td>
                       </tr>
                       <tr>
-                        <td>Window Energy</td>
+                        <td title="Cumulative real energy integrated over the analyzed window: ∫ v(t)·i(t) dt">Window Energy</td>
                         <td className="num">{formatEnergyJ(stats.energyJ)}</td>
                       </tr>
                       <tr>
-                        <td>I²t (Let-thru)</td>
+                        <td title="Current-squared-time thermal let-through energy ∫ i²(t) dt (useful for inrush & fuse sizing)">I²t (Let-thru)</td>
                         <td className="num">{formatI2t(stats.i2tA2s)}</td>
                       </tr>
                       <tr>
-                        <td>Mains Freq</td>
+                        <td title="Fundamental AC line frequency estimated via LPF + zero-crossing least-squares regression">Mains Freq</td>
                         <td className="num" style={{ color: stats.estFreqHz ? 'var(--metric-freq)' : 'var(--text-muted)' }}>
                           {stats.estFreqHz !== null
                             ? `${stats.estFreqHz.toFixed(3)} Hz (${stats.freqCycles} cyc)`
@@ -672,11 +686,11 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 <table className="stats-table">
                   <thead>
                     <tr>
-                      <th>TREND SERIES</th>
-                      <th className="num">MIN</th>
-                      <th className="num">MEAN</th>
-                      <th className="num">MAX</th>
-                      <th className="num">σ (STD)</th>
+                      <th title="Aggregated trend channel">TREND SERIES</th>
+                      <th className="num" title="Minimum value across trend points in scope">MIN</th>
+                      <th className="num" title="Arithmetic mean across trend points in scope">MEAN</th>
+                      <th className="num" title="Maximum value across trend points in scope">MAX</th>
+                      <th className="num" title="Standard deviation (spread/ripple) across trend points in scope">σ (STD)</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -733,10 +747,17 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             ) : (
               <>
                 <div className="stats-meta">
-                  <span className="stats-pill accent">
+                  <span
+                    className="stats-pill accent"
+                    title={
+                      spectral.scope === 'viewport'
+                        ? 'Harmonics & peaks computed over the currently visible/zoomed graph viewport'
+                        : 'Harmonics & peaks computed over the retained buffer'
+                    }
+                  >
                     {spectral.scope === 'viewport' ? 'VIEWPORT' : 'BUFFER'}
                   </span>
-                  <span>
+                  <span title="Detected or locked fundamental AC frequency f₁ and exact integer cycle count used for leak-free harmonic DFT">
                     f₁{' '}
                     <strong style={{ color: 'var(--metric-freq)' }}>
                       {spectral.fundamentalHz !== null ? `${spectral.fundamentalHz.toFixed(2)} Hz` : '—'}
@@ -744,7 +765,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     {spectral.harmonicCycles > 0 ? ` (${spectral.harmonicCycles} cyc)` : ''}
                   </span>
                   <span>·</span>
-                  <span title="Voltage Total Harmonic Distortion relative to H1 (THD_F)">
+                  <span title="Voltage Total Harmonic Distortion relative to fundamental H1: √(Σ V_h²) / V₁ × 100%">
                     THD<sub>V</sub>{' '}
                     <strong style={{ color: 'var(--metric-voltage)' }}>
                       {spectral.thdVPct !== null ? `${spectral.thdVPct.toFixed(2)}%` : '—'}
@@ -754,8 +775,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   <span
                     title={
                       spectral.thdIOddPct !== null && spectral.thdIEvenPct !== null
-                        ? `Current THD_F — Odd: ${spectral.thdIOddPct.toFixed(1)}% · Even: ${spectral.thdIEvenPct.toFixed(1)}%`
-                        : 'Current Total Harmonic Distortion relative to H1 (THD_F)'
+                        ? `Current Total Harmonic Distortion (THD_F) — Odd harmonics: ${spectral.thdIOddPct.toFixed(1)}% · Even harmonics: ${spectral.thdIEvenPct.toFixed(1)}%`
+                        : 'Current Total Harmonic Distortion relative to fundamental H1 (THD_F)'
                     }
                   >
                     THD<sub>I</sub>{' '}
@@ -766,20 +787,20 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   {spectral.displacementPf !== null && (
                     <>
                       <span>·</span>
-                      <span title="Displacement Power Factor cos(φ₁) and Current Distortion Factor I₁ / I_ac_rms">
+                      <span title="Displacement Power Factor cos(φ₁) from fundamental V–I phase shift, and Distortion Factor I₁ / I_ac_rms (True PF ≈ DPF × DF)">
                         DPF {spectral.displacementPf.toFixed(3)}
                         {spectral.distortionFactor !== null ? ` · DF ${spectral.distortionFactor.toFixed(3)}` : ''}
                       </span>
                     </>
                   )}
                   <span>·</span>
-                  <span>
+                  <span title="Hann-windowed radix-2 FFT size and frequency bin spacing (fs / N) used for the Spectral Peak Table">
                     FFT {spectral.nFft.toLocaleString()} ({spectral.binHz.toFixed(spectral.binHz < 10 ? 2 : 1)} Hz/bin)
                   </span>
                   {spectral.filtered ? (
-                    <span className="stats-pill flt">FLT ON</span>
+                    <span className="stats-pill flt" title="Analysis computed after applying the active DSP soft filter">FLT ON</span>
                   ) : (
-                    <span className="stats-pill">RAW</span>
+                    <span className="stats-pill" title="Analysis computed directly on unfiltered raw samples">RAW</span>
                   )}
                 </div>
 
@@ -787,13 +808,16 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   {/* Left: Harmonic Analyzer */}
                   <div className="harmonics-pane">
                     <div className="harmonics-subhead">
-                      <span>HARMONIC ANALYZER (H1–H{maxHarm})</span>
+                      <span title="Exact integer-cycle Goertzel DFT evaluated at multiples of f₁ (zero inter-harmonic spectral leakage)">
+                        HARMONIC ANALYZER (H1–H{maxHarm})
+                      </span>
                       <div className="seg-group" role="group" aria-label="Max harmonic order">
                         {([15, 25] as const).map((h) => (
                           <button
                             key={h}
                             className={`seg-btn ${maxHarm === h ? 'active' : ''}`}
                             onClick={() => setMaxHarm(h)}
+                            title={`Display harmonic orders H1 through H${h}`}
                           >
                             H{h}
                           </button>
@@ -809,17 +833,53 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                         <table className="stats-table harmonics-table">
                           <thead>
                             <tr>
-                              <th>H</th>
-                              <th className="num">FREQ</th>
-                              <th className="num" style={{ color: 'var(--metric-voltage)' }}>
+                              <th title="Harmonic order (integer multiple of fundamental f₁; H1 = fundamental, odd orders dominate symmetric non-linear loads)">
+                                H
+                              </th>
+                              <th className="num" title="Harmonic frequency (order × f₁)">
+                                FREQ
+                              </th>
+                              <th
+                                className="num"
+                                style={{ color: 'var(--metric-voltage)' }}
+                                title={
+                                  spectral.adcMillivolts
+                                    ? 'Voltage ADC RMS magnitude (mV) at this harmonic — hover cell for %H1 and dBc'
+                                    : 'Line voltage RMS magnitude (V) at this harmonic — hover cell for %H1 and dBc'
+                                }
+                              >
                                 V ({spectral.adcMillivolts ? 'mV' : 'V'})
                               </th>
-                              <th className="num" style={{ color: 'var(--metric-current)' }}>
+                              <th
+                                className="num"
+                                style={{ color: 'var(--metric-current)' }}
+                                title={
+                                  spectral.adcMillivolts
+                                    ? 'Current ADC RMS magnitude (mV) at this harmonic — hover cell for %H1 and dBc'
+                                    : 'Load current RMS magnitude (A/mA) at this harmonic — hover cell for %H1 and dBc'
+                                }
+                              >
                                 I ({spectral.adcMillivolts ? 'mV' : 'A'})
                               </th>
-                              <th className="num">%H1<sub>I</sub></th>
-                              <th className="num">∠I−V</th>
-                              <th className="num" style={{ color: 'var(--metric-power)' }}>P (W)</th>
+                              <th
+                                className="num"
+                                title="Current harmonic magnitude as a percentage of fundamental current H1 (I_h / I₁ × 100%)"
+                              >
+                                %H1<sub>I</sub>
+                              </th>
+                              <th
+                                className="num"
+                                title="Phase angle of Current relative to Voltage at this harmonic (−180°..+180°; negative = inductive/lagging, positive = capacitive/leading)"
+                              >
+                                ∠I−V
+                              </th>
+                              <th
+                                className="num"
+                                style={{ color: 'var(--metric-power)' }}
+                                title="Real power contributed at this harmonic: P_h = V_h × I_h × cos(∠I−V)"
+                              >
+                                P (W)
+                              </th>
                             </tr>
                           </thead>
                           <tbody>
@@ -867,12 +927,15 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   {/* Right: Top-N Spectral Peak Table */}
                   <div className="harmonics-pane">
                     <div className="harmonics-subhead">
-                      <span>SPECTRAL PEAK TABLE (TOP {(peakCh === 'i' ? spectral.peaksI : spectral.peaksV).length})</span>
+                      <span title="Top local spectral maxima across the full FFT bandwidth (DC to Nyquist) with parabolic sub-bin frequency interpolation">
+                        SPECTRAL PEAK TABLE (TOP {(peakCh === 'i' ? spectral.peaksI : spectral.peaksV).length})
+                      </span>
                       <div className="seg-group" role="group" aria-label="Peak table channel">
                         <button
                           className={`seg-btn ${peakCh === 'i' ? 'active' : ''}`}
                           style={{ color: peakCh === 'i' ? 'var(--metric-current)' : undefined }}
                           onClick={() => setPeakCh('i')}
+                          title="Show top spectral peaks for the Current channel"
                         >
                           CURRENT
                         </button>
@@ -880,6 +943,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                           className={`seg-btn ${peakCh === 'v' ? 'active' : ''}`}
                           style={{ color: peakCh === 'v' ? 'var(--metric-voltage)' : undefined }}
                           onClick={() => setPeakCh('v')}
+                          title="Show top spectral peaks for the Voltage channel"
                         >
                           VOLTAGE
                         </button>
@@ -889,16 +953,26 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                       <table className="stats-table harmonics-table">
                         <thead>
                           <tr>
-                            <th>#</th>
-                            <th className="num">FREQ</th>
+                            <th title="Peak rank sorted by descending RMS magnitude">#</th>
+                            <th className="num" title="Parabolically interpolated peak frequency across Hann-windowed FFT">
+                              FREQ
+                            </th>
                             <th
                               className="num"
                               style={{ color: peakCh === 'i' ? 'var(--metric-current)' : 'var(--metric-voltage)' }}
+                              title="Interpolated single-sided RMS magnitude of the spectral peak (hover cell for absolute dB)"
                             >
                               MAG RMS
                             </th>
-                            <th className="num">dBc</th>
-                            <th className="num">TAG</th>
+                            <th className="num" title="Decibels relative to the #1 strongest peak (0.0 dBc = dominant tone)">
+                              dBc
+                            </th>
+                            <th
+                              className="num"
+                              title="Tone classification: H1 = fundamental, Hn = harmonic, SUB = sub-harmonic (< f₁), CHOP = AMC chopper/alias, INTER = interharmonic / switching spur"
+                            >
+                              TAG
+                            </th>
                           </tr>
                         </thead>
                         <tbody>
@@ -909,33 +983,46 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                               </td>
                             </tr>
                           ) : (
-                            (peakCh === 'i' ? spectral.peaksI : spectral.peaksV).map((pk) => (
-                              <tr key={pk.rank} className={pk.rank === 1 ? 'harm-row-fund' : ''}>
-                                <td>{pk.rank}</td>
-                                <td className="num">{fmtFreq(pk.freqHz)}</td>
-                                <td className="num" title={`${pk.magDb.toFixed(1)} dB`}>
-                                  {peakCh === 'i'
-                                    ? fmtI(pk.magRms, spectral.adcMillivolts)
-                                    : fmtV(pk.magRms, spectral.adcMillivolts)}
-                                </td>
-                                <td className="num">{pk.dbc.toFixed(1)}</td>
-                                <td className="num">
-                                  <span
-                                    className={`stats-pill ${
-                                      pk.tagKind === 'fund'
-                                        ? 'accent'
-                                        : pk.tagKind === 'chop'
-                                          ? 'warn'
-                                          : pk.tagKind === 'sub'
-                                            ? 'flt'
-                                            : ''
-                                    }`}
-                                  >
-                                    {pk.tag}
-                                  </span>
-                                </td>
-                              </tr>
-                            ))
+                            (peakCh === 'i' ? spectral.peaksI : spectral.peaksV).map((pk) => {
+                              const tagTip =
+                                pk.tagKind === 'fund'
+                                  ? 'Fundamental AC frequency (H1)'
+                                  : pk.tagKind === 'harm'
+                                    ? `Integer harmonic of fundamental (${pk.tag})`
+                                    : pk.tagKind === 'chop'
+                                      ? 'AMC3302/AMC3330 isolated amplifier chopper tone or Nyquist alias'
+                                      : pk.tagKind === 'sub'
+                                        ? 'Sub-harmonic / low-frequency modulation below fundamental f₁'
+                                        : 'Interharmonic or switching tone (non-integer multiple of f₁)';
+                              return (
+                                <tr key={pk.rank} className={pk.rank === 1 ? 'harm-row-fund' : ''}>
+                                  <td>{pk.rank}</td>
+                                  <td className="num">{fmtFreq(pk.freqHz)}</td>
+                                  <td className="num" title={`${pk.magDb.toFixed(1)} dB`}>
+                                    {peakCh === 'i'
+                                      ? fmtI(pk.magRms, spectral.adcMillivolts)
+                                      : fmtV(pk.magRms, spectral.adcMillivolts)}
+                                  </td>
+                                  <td className="num">{pk.dbc.toFixed(1)}</td>
+                                  <td className="num">
+                                    <span
+                                      title={tagTip}
+                                      className={`stats-pill ${
+                                        pk.tagKind === 'fund'
+                                          ? 'accent'
+                                          : pk.tagKind === 'chop'
+                                            ? 'warn'
+                                            : pk.tagKind === 'sub'
+                                              ? 'flt'
+                                              : ''
+                                      }`}
+                                    >
+                                      {pk.tag}
+                                    </span>
+                                  </td>
+                                </tr>
+                              );
+                            })
                           )}
                         </tbody>
                       </table>
@@ -994,19 +1081,36 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       <div className="instrument-panel">
         <div className="instrument-header">
           <div className="seg-group" role="tablist">
-            <button className={`seg-btn ${tab === 'capture' ? 'active' : ''}`} onClick={() => setTab('capture')}>
+            <button
+              className={`seg-btn ${tab === 'capture' ? 'active' : ''}`}
+              onClick={() => setTab('capture')}
+              title="Sample rate, oversampling, burst size, roll window, and quick device dialogs"
+            >
               CAPTURE
             </button>
-            <button className={`seg-btn ${tab === 'device' ? 'active' : ''}`} onClick={() => setTab('device')}>
+            <button
+              className={`seg-btn ${tab === 'device' ? 'active' : ''}`}
+              onClick={() => setTab('device')}
+              title="Board revision, firmware version, memory, Wi-Fi RSSI, ADC ranges, and Core-1 stream stats"
+            >
               DEVICE INFO
             </button>
-            <button className={`seg-btn ${tab === 'console' ? 'active' : ''}`} onClick={() => setTab('console')}>
+            <button
+              className={`seg-btn ${tab === 'console' ? 'active' : ''}`}
+              onClick={() => setTab('console')}
+              title="Interactive USB Serial/JTAG CLI console (available when connected over USB)"
+            >
               USB CONSOLE
             </button>
           </div>
           <div className="instrument-controls">
             {tab === 'device' && (
-              <button className="btn" disabled={transportKind === 'disconnected'} onClick={onRefreshStatus}>
+              <button
+                className="btn"
+                disabled={transportKind === 'disconnected'}
+                onClick={onRefreshStatus}
+                title="Re-query device status and ADC registers"
+              >
                 ↻ REFRESH
               </button>
             )}
@@ -1030,6 +1134,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                         sclk_hz: 26666667,
                       })
                     }
+                    title="Simultaneous output sample rate per channel (lower rates enable higher hardware OSR and lower current noise floor)"
                   >
                     <option value={5000}>5 kSPS (64× OSR · ~7 mA floor)</option>
                     <option value={10000}>10 kSPS (34× OSR · ~9 mA floor)</option>
@@ -1051,6 +1156,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     className="select"
                     value={captureOpts.count}
                     onChange={(e) => onChangeCaptureOpts({ ...captureOpts, count: Number(e.target.value) })}
+                    title="Number of simultaneous V+I sample pairs per single-shot or burst capture (up to 262,144 pairs in ESP32-S3 PSRAM)"
                   >
                     {[200, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144].map((n) => (
                       <option key={n} value={n}>{n.toLocaleString()} pairs ({((n * 4) / 1024).toFixed(n < 256 ? 1 : 0)} KiB)</option>
@@ -1064,6 +1170,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     className="select"
                     value={liveIntervalMs}
                     onChange={(e) => onChangeLiveInterval(Number(e.target.value))}
+                    title="Delay between consecutive captures in non-streaming LIVE burst modes (TIME / FFT / SPLIT)"
                   >
                     <option value={0}>Max (0 ms)</option>
                     <option value={50}>50 ms</option>
@@ -1124,13 +1231,28 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 >
                   ↺ Capture Defaults
                 </button>
-                <button className="btn" disabled={transportKind === 'disconnected'} onClick={onOpenWifi}>
+                <button
+                  className="btn"
+                  disabled={transportKind === 'disconnected'}
+                  onClick={onOpenWifi}
+                  title="Configure Wi-Fi station SSID, password, hostname, and auto-connect in NVS"
+                >
                   Wi-Fi Setup…
                 </button>
-                <button className="btn" disabled={transportKind === 'disconnected'} onClick={onOpenAdc}>
+                <button
+                  className="btn"
+                  disabled={transportKind === 'disconnected'}
+                  onClick={onOpenAdc}
+                  title="Select ADS8681W input voltage ranges and inspect/clear AVDD alarms"
+                >
                   ADC Ranges…
                 </button>
-                <button className="btn" disabled={transportKind === 'disconnected'} onClick={onOpenCal}>
+                <button
+                  className="btn"
+                  disabled={transportKind === 'disconnected'}
+                  onClick={onOpenCal}
+                  title="Run zero-offset or AC RMS span calibration and persist constants to NVS"
+                >
                   Calibration…
                 </button>
               </div>
@@ -1185,7 +1307,14 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   value={cmdText}
                   onChange={(e) => setCmdText(e.target.value)}
                 />
-                <button className="btn btn-lg" type="submit" disabled={transportKind !== 'usb'}>Send</button>
+                <button
+                  className="btn btn-lg"
+                  type="submit"
+                  disabled={transportKind !== 'usb'}
+                  title="Send CLI command over USB Serial/JTAG"
+                >
+                  Send
+                </button>
               </form>
             </div>
           )}

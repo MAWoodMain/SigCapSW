@@ -158,7 +158,7 @@ export const TelemetryStrip: React.FC<TelemetryStripProps> = ({
 
       {/* Large DRPD-style summary readouts */}
       <div className="hero-metrics">
-        <div className="hero-metric">
+        <div className="hero-metric" title="True RMS line voltage (DC + AC) from isolated AMC3330 voltage frontend, with DC offset and peak amplitude below">
           <span className="hero-metric-label">{adcMillivolts ? 'Voltage ADC (U8)' : 'Line Voltage RMS'}</span>
           <div className="hero-metric-top metric-v">
             <span className="hero-metric-val">{vDisp.num}</span>
@@ -173,7 +173,7 @@ export const TelemetryStrip: React.FC<TelemetryStripProps> = ({
           </span>
         </div>
 
-        <div className="hero-metric">
+        <div className="hero-metric" title="True RMS load current (DC + AC) from isolated AMC3302 shunt amplifier, with DC offset and peak amplitude below">
           <span className="hero-metric-label">{adcMillivolts ? 'Current ADC (U7)' : 'Load Current RMS'}</span>
           <div className="hero-metric-top metric-i">
             <span className="hero-metric-val">{iDisp.num}</span>
@@ -188,7 +188,7 @@ export const TelemetryStrip: React.FC<TelemetryStripProps> = ({
           </span>
         </div>
 
-        <div className="hero-metric">
+        <div className="hero-metric" title="Active (real) power P = mean(V × I), with Apparent Power (VA = Vrms × Irms) and true Power Factor (P / VA) below">
           <span className="hero-metric-label">Real Power</span>
           <div className="hero-metric-top metric-p">
             <span className="hero-metric-val">{pDisp.num}</span>
@@ -217,11 +217,17 @@ export const TelemetryStrip: React.FC<TelemetryStripProps> = ({
       <div className="status-clusters">
         <div className="status-cluster">
           <span className="status-k">CAPTURE</span>
-          <span className={`status-v ${liveRunning ? 'ok' : dataset ? 'info' : ''}`}>
+          <span
+            className={`status-v ${liveRunning ? 'ok' : dataset ? 'info' : ''}`}
+            title="Current acquisition state (STREAM = continuous Core-1 gapless stream, LIVE = burst loop, READY = static capture loaded)"
+          >
             {liveRunning ? (streamGapless ? 'STREAM' : 'LIVE') : dataset ? 'READY' : 'IDLE'}
           </span>
           <span className="status-k">RATE</span>
-          <span className="status-v">
+          <span
+            className="status-v"
+            title="Achieved simultaneous sample rate per channel and hardware Core-1 boxcar oversampling ratio (OSR)"
+          >
             {h ? `${fmtRate(h.achievedRateHz)}${dataset?.effOsr && dataset.effOsr > 1 ? ` · ${dataset.effOsr}×` : ''}` : '---'}
           </span>
           <span className="status-k">INTEGRITY</span>
@@ -237,9 +243,11 @@ export const TelemetryStrip: React.FC<TelemetryStripProps> = ({
               GAPLESS · 0 DRP
             </span>
           ) : h && h.droppedSamples > 0 ? (
-            <span className="status-v error">GAP · {h.droppedSamples} DRP</span>
+            <span className="status-v error" title={`${h.droppedSamples} sample(s) dropped in this capture`}>
+              GAP · {h.droppedSamples} DRP
+            </span>
           ) : (
-            <span className={`status-v ${dataset ? 'ok' : ''}`}>
+            <span className={`status-v ${dataset ? 'ok' : ''}`} title="Sample continuity integrity (0 dropped samples)">
               {dataset ? '0 DROPS' : '---'}
             </span>
           )}
@@ -247,28 +255,63 @@ export const TelemetryStrip: React.FC<TelemetryStripProps> = ({
 
         <div className="status-cluster">
           <span className="status-k">POWER</span>
-          <span className={`status-v ${status?.power_source === 'IRM' ? 'warn' : 'info'}`}>
+          <span
+            className={`status-v ${status?.power_source === 'IRM' ? 'warn' : 'info'}`}
+            title={
+              status?.power_source === 'IRM'
+                ? 'Powered by isolated mains AC/DC module (IRM-03-5 on VIN1)'
+                : 'Powered by USB-C 5 V rail (VIN2)'
+            }
+          >
             {status ? (status.power_source === 'USB' ? 'USB VIN2' : 'IRM VIN1') : '---'}
           </span>
           <span className="status-k">DIE TEMP</span>
-          <span className="status-v">{status?.temp_c !== undefined ? `${status.temp_c.toFixed(1)} °C` : '---'}</span>
+          <span className="status-v" title="ESP32-S3 internal die temperature sensor">
+            {status?.temp_c !== undefined ? `${status.temp_c.toFixed(1)} °C` : '---'}
+          </span>
           <span className="status-k">AVDD</span>
-          <span className={`status-v ${avddAlarm ? 'error' : avddTripped ? 'warn' : adcRegs ? 'ok' : ''}`}>
+          <span
+            className={`status-v ${avddAlarm ? 'error' : avddTripped ? 'warn' : adcRegs ? 'ok' : ''}`}
+            title={
+              avddAlarm
+                ? 'Active ADS8681W AVDD supply alarm — check 5 V analog rail'
+                : avddTripped
+                  ? 'Latched AVDD droop event occurred since boot (e.g. power-up ramp) — clear in ADC Ranges'
+                  : 'Both ADS8681W ADCs report healthy 5 V analog supply (no AVDD droop)'
+            }
+          >
             {avddAlarm ? 'ALARM' : avddTripped ? 'DROOP LATCH' : adcRegs ? 'OK' : '---'}
           </span>
         </div>
 
         <div className="status-cluster">
           <span className="status-k">WI-FI</span>
-          <span className={`status-v ${status?.wifi?.connected ? 'ok' : ''}`}>
+          <span
+            className={`status-v ${status?.wifi?.connected ? 'ok' : ''}`}
+            title={
+              status?.wifi?.connected
+                ? `Connected to ${status.wifi.ssid} (${status.wifi.rssi} dBm, ch ${status.wifi.channel}) · ${status.wifi.mdns_name}`
+                : 'Wi-Fi station status'
+            }
+          >
             {status?.wifi?.connected ? status.wifi.ip : status?.wifi?.mode === 'off' ? 'OFF' : '---'}
           </span>
           <span className="status-k">CRC-32</span>
-          <span className={`status-v ${dataset?.crcVerified ? 'ok' : ''}`}>
+          <span
+            className={`status-v ${dataset?.crcVerified ? 'ok' : ''}`}
+            title="Binary frame header & payload CRC-32 verification status"
+          >
             {dataset ? (dataset.crcVerified ? 'PASS' : 'FAIL') : '---'}
           </span>
           <span className="status-k">CAL</span>
-          <span className={`status-v ${status?.calibration?.valid ? 'ok' : 'warn'}`}>
+          <span
+            className={`status-v ${status?.calibration?.valid ? 'ok' : 'warn'}`}
+            title={
+              status?.calibration?.valid
+                ? 'Using saved NVS zero-offset & gain calibration constants'
+                : 'Using nominal resistor/shunt values — run Zero/Span Calibration for best accuracy'
+            }
+          >
             {status ? (status.calibration?.valid ? 'NVS CAL' : 'NOMINAL') : '---'}
           </span>
         </div>

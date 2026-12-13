@@ -860,6 +860,16 @@ html, body, #root {
   white-space: nowrap;
 }
 
+.stats-table th[title] {
+  cursor: help;
+  text-decoration: underline dotted color-mix(in srgb, var(--text-muted) 45%, transparent);
+  text-underline-offset: 2px;
+}
+
+.stats-table td[title]:first-child {
+  cursor: help;
+}
+
 .stats-table td {
   padding: 2.5px 6px;
   border-bottom: 1px solid var(--border-divider);
