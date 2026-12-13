@@ -1,7 +1,102 @@
 import { CaptureDataset, rangeSpanVolts } from './types';
 
-export const ROLL_WAVE_WINDOWS_MS = [100, 250, 1000, 2000, 5000] as const;
+export const ROLL_WAVE_WINDOWS_MS = [
+  100, 250, 1000, 2000, 5000, 10000, 20000, 30000, 60000, 120000,
+] as const;
 export type RollWaveWindowMs = (typeof ROLL_WAVE_WINDOWS_MS)[number];
+
+export const ROLL_WAVE_MAX_SEC_OPTIONS = [5, 10, 20, 30, 60, 120] as const;
+export type RollWaveMaxSec = (typeof ROLL_WAVE_MAX_SEC_OPTIONS)[number];
+export const DEFAULT_ROLL_WAVE_MAX_SEC: RollWaveMaxSec = 30;
+
+export function getRollWavePresets(maxSec: RollWaveMaxSec): RollWaveWindowMs[] {
+  switch (maxSec) {
+    case 5:
+      return [100, 250, 1000, 2000, 5000];
+    case 10:
+      return [100, 250, 1000, 2000, 5000, 10000];
+    case 20:
+      return [100, 250, 1000, 5000, 10000, 20000];
+    case 30:
+      return [100, 250, 1000, 5000, 10000, 30000];
+    case 60:
+      return [100, 250, 1000, 5000, 10000, 30000, 60000];
+    case 120:
+      return [100, 250, 1000, 5000, 10000, 30000, 60000, 120000];
+  }
+}
+
+export function clampRollWaveWindowMs(winMs: number, maxSec: RollWaveMaxSec): RollWaveWindowMs {
+  const maxMs = maxSec * 1000;
+  const allowed = ROLL_WAVE_WINDOWS_MS.filter((m) => m <= maxMs);
+  if ((allowed as readonly number[]).includes(winMs)) {
+    return winMs as RollWaveWindowMs;
+  }
+  return allowed[allowed.length - 1] ?? 5000;
+}
+
+/**
+ * Compute browser RAM budget (MiB) needed to retain at least `maxSec` of raw
+ * 16-bit sample pairs at `sampleRateHz` (4 B/pair + 2 MiB slab-eviction headroom).
+ */
+export function calcRollWaveBudgetMb(maxSec: number, sampleRateHz: number): number {
+  const effRate = Math.max(5000, Math.min(250000, sampleRateHz || 80000));
+  const neededBytes = Math.max(1, maxSec) * effRate * 4;
+  return Math.max(4, Math.min(128, Math.ceil(neededBytes / 1048576) + 2));
+}
+
+export interface RecPinnedSampleRange {
+  startSampleId: number;
+  endSampleId: number;
+}
+
+export function computePinnedSampleRange(
+  oldestSampleId: number,
+  length: number,
+  zoom: { start: number; end: number },
+): RecPinnedSampleRange {
+  if (length < 2) {
+    return { startSampleId: oldestSampleId, endSampleId: oldestSampleId + Math.max(1, length - 1) };
+  }
+  const denom = length - 1;
+  const idx0 = Math.max(0, Math.min(denom - 1, Math.round(zoom.start * denom)));
+  const idx1 = Math.max(idx0 + 1, Math.min(denom, Math.round(zoom.end * denom)));
+  return {
+    startSampleId: oldestSampleId + idx0,
+    endSampleId: oldestSampleId + idx1,
+  };
+}
+
+export function zoomFromPinnedRange(
+  oldestSampleId: number,
+  length: number,
+  pinned: RecPinnedSampleRange,
+): { start: number; end: number } {
+  if (length < 2) return { start: 0, end: 1 };
+  const denom = length - 1;
+  const maxId = oldestSampleId + denom;
+  const sId = Math.max(oldestSampleId, Math.min(maxId - 1, pinned.startSampleId));
+  const eId = Math.max(sId + 1, Math.min(maxId, pinned.endSampleId));
+  return {
+    start: (sId - oldestSampleId) / denom,
+    end: (eId - oldestSampleId) / denom,
+  };
+}
+
+export function zoomFromRollingSpan(
+  length: number,
+  spanSamples: number | null,
+): { start: number; end: number } {
+  if (length < 2 || spanSamples === null || spanSamples >= length - 1) {
+    return { start: 0, end: 1 };
+  }
+  const denom = length - 1;
+  const effSpan = Math.max(16, Math.min(denom, spanSamples));
+  return {
+    start: Math.max(0, 1 - effSpan / denom),
+    end: 1,
+  };
+}
 
 export const WAVE_BUDGET_MB_OPTIONS = [64, 256, 512, 1024, 2048] as const;
 export type WaveBudgetMb = (typeof WAVE_BUDGET_MB_OPTIONS)[number];

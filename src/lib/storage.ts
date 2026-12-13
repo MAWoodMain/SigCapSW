@@ -1,5 +1,14 @@
 import { DEFAULT_MANUAL_Y, ManualYBounds, YScaleMode } from './axis';
-import { ROLL_WAVE_WINDOWS_MS, RollWaveWindowMs, WAVE_BUDGET_MB_OPTIONS, WaveBudgetMb } from './rollRing';
+import {
+  clampRollWaveWindowMs,
+  DEFAULT_ROLL_WAVE_MAX_SEC,
+  ROLL_WAVE_MAX_SEC_OPTIONS,
+  ROLL_WAVE_WINDOWS_MS,
+  RollWaveMaxSec,
+  RollWaveWindowMs,
+  WAVE_BUDGET_MB_OPTIONS,
+  WaveBudgetMb,
+} from './rollRing';
 import { TREND_INTERVALS_MS, TrendIntervalMs } from './trend';
 import { CaptureOptions } from './types';
 
@@ -15,6 +24,7 @@ export interface WorkbenchPrefs {
   rollSubMode: StoredRollSubMode;
   rollWindowSec: StoredRollTrendSec;
   rollWaveWindowMs: RollWaveWindowMs;
+  rollWaveMaxSec: RollWaveMaxSec;
   trendIntervalMs: TrendIntervalMs;
   trendCycleLock: boolean;
   recBudgetMb: WaveBudgetMb;
@@ -58,6 +68,7 @@ export const DEFAULT_WORKBENCH_PREFS: WorkbenchPrefs = {
   rollSubMode: 'wave',
   rollWindowSec: 30,
   rollWaveWindowMs: 250,
+  rollWaveMaxSec: DEFAULT_ROLL_WAVE_MAX_SEC,
   trendIntervalMs: 40,
   trendCycleLock: true,
   recBudgetMb: 256,
@@ -152,11 +163,17 @@ export function sanitizePrefs(raw: unknown): WorkbenchPrefs {
   const rollWindowSec = VALID_TREND_SECS.includes(r.rollWindowSec as StoredRollTrendSec)
     ? (r.rollWindowSec as StoredRollTrendSec)
     : def.rollWindowSec;
-  const rollWaveWindowMs = (ROLL_WAVE_WINDOWS_MS as readonly number[]).includes(
+  const rollWaveMaxSec = (ROLL_WAVE_MAX_SEC_OPTIONS as readonly number[]).includes(
+    r.rollWaveMaxSec as number,
+  )
+    ? (r.rollWaveMaxSec as RollWaveMaxSec)
+    : def.rollWaveMaxSec;
+  const rawRollWaveWindowMs = (ROLL_WAVE_WINDOWS_MS as readonly number[]).includes(
     r.rollWaveWindowMs as number,
   )
     ? (r.rollWaveWindowMs as RollWaveWindowMs)
     : def.rollWaveWindowMs;
+  const rollWaveWindowMs = clampRollWaveWindowMs(rawRollWaveWindowMs, rollWaveMaxSec);
   const trendIntervalMs = (TREND_INTERVALS_MS as readonly number[]).includes(
     r.trendIntervalMs as number,
   )
@@ -178,6 +195,7 @@ export function sanitizePrefs(raw: unknown): WorkbenchPrefs {
     rollSubMode,
     rollWindowSec,
     rollWaveWindowMs,
+    rollWaveMaxSec,
     trendIntervalMs,
     trendCycleLock:
       typeof r.trendCycleLock === 'boolean' ? r.trendCycleLock : def.trendCycleLock,

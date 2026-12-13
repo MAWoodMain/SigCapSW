@@ -13,7 +13,17 @@ import {
   MainsFreqTracker,
 } from './lib/dsp';
 import { ExportDataBundle } from './lib/export';
-import { RollWaveRing, RollWaveSnapshot } from './lib/rollRing';
+import {
+  calcRollWaveBudgetMb,
+  clampRollWaveWindowMs,
+  computePinnedSampleRange,
+  RecPinnedSampleRange,
+  RollWaveMaxSec,
+  RollWaveRing,
+  RollWaveSnapshot,
+  zoomFromPinnedRange,
+  zoomFromRollingSpan,
+} from './lib/rollRing';
 import { formatDurationSec } from './lib/stats';
 import { rebuildTrendFromRing, TrendAggregator } from './lib/trend';
 import {
@@ -97,7 +107,11 @@ export const App: React.FC = () => {
   const [adcRegs, setAdcRegs] = useState<AdcRegsResponse | null>(null);
   const [dataset, setDataset] = useState<CaptureDataset | null>(null);
   const [rollHistory, setRollHistory] = useState<RollPoint[]>([]);
-  const rollWaveRingRef = useRef<RollWaveRing>(new RollWaveRing(8));
+  const rollWaveRingRef = useRef<RollWaveRing>(
+    new RollWaveRing(
+      calcRollWaveBudgetMb(initialPrefs.rollWaveMaxSec, initialPrefs.captureOpts.rate_hz),
+    ),
+  );
   const [rollWave, setRollWave] = useState<RollWaveSnapshot | null>(null);
   // Dedicated long-duration REC recorder (completely separate from lean ROLL scope mode)
   const recRingRef = useRef<RollWaveRing>(
@@ -110,6 +124,13 @@ export const App: React.FC = () => {
   const recDropsRef = useRef<number>(0);
   const recTrendAggRef = useRef<TrendAggregator>(new TrendAggregator());
   const [recZoom, setRecZoom] = useState<{ start: number; end: number }>({ start: 0, end: 1 });
+  const recZoomRef = useRef(recZoom);
+  recZoomRef.current = recZoom;
+  const [recViewportFixed, setRecViewportFixed] = useState<boolean>(false);
+  const recViewportFixedRef = useRef(recViewportFixed);
+  recViewportFixedRef.current = recViewportFixed;
+  const recPinnedRangeRef = useRef<RecPinnedSampleRange | null>(null);
+  const recRollingSpanRef = useRef<number | null>(null);
   const [rollHz, setRollHz] = useState<number>(0);
   const [streamGapless, setStreamGapless] = useState<boolean>(false);
   const [streamFallback, setStreamFallback] = useState<boolean>(false);
@@ -127,6 +148,8 @@ export const App: React.FC = () => {
   captureOptsRef.current = captureOpts;
 
   const [liveRunning, setLiveRunning] = useState(false);
+  const liveRunningRef = useRef(liveRunning);
+  liveRunningRef.current = liveRunning;
   const [liveIntervalMs, setLiveIntervalMs] = useState(initialPrefs.liveIntervalMs);
   const liveIntervalRef = useRef(liveIntervalMs);
   liveIntervalRef.current = liveIntervalMs;
@@ -146,6 +169,7 @@ export const App: React.FC = () => {
     rollSubMode: initialPrefs.rollSubMode,
     rollWindowSec: initialPrefs.rollWindowSec,
     rollWaveWindowMs: initialPrefs.rollWaveWindowMs,
+    rollWaveMaxSec: initialPrefs.rollWaveMaxSec,
     trendIntervalMs: initialPrefs.trendIntervalMs,
     trendCycleLock: initialPrefs.trendCycleLock,
     recBudgetMb: initialPrefs.recBudgetMb,
@@ -156,6 +180,8 @@ export const App: React.FC = () => {
     fftScope: initialPrefs.fftScope,
     absTimeAxis: initialPrefs.absTimeAxis,
   }));
+  const graphPrefsRef = useRef(graphPrefs);
+  graphPrefsRef.current = graphPrefs;
   const patchGraphPrefs = useCallback((patch: Partial<GraphDisplayPrefs>) => {
     setGraphPrefs((prev) => ({ ...prev, ...patch }));
   }, []);
@@ -205,6 +231,20 @@ export const App: React.FC = () => {
     const snap = recRingRef.current.setBudgetMb(graphPrefs.recBudgetMb);
     if (snap.length > 0) setRecWave(snap);
   }, [graphPrefs.recBudgetMb, graphPrefs.recStopWhenFull]);
+
+  useEffect(() => {
+    const effRate = rollWaveRingRef.current.sampleRateHz || captureOpts.rate_hz || 80000;
+    const budgetMb = calcRollWaveBudgetMb(graphPrefs.rollWaveMaxSec, effRate);
+    const snap = rollWaveRingRef.current.setBudgetMb(budgetMb);
+    if (snap.length > 0) setRollWave(snap);
+    const clampedWin = clampRollWaveWindowMs(
+      graphPrefs.rollWaveWindowMs,
+      graphPrefs.rollWaveMaxSec,
+    );
+    if (clampedWin !== graphPrefs.rollWaveWindowMs) {
+      setGraphPrefs((prev) => ({ ...prev, rollWaveWindowMs: clampedWin }));
+    }
+  }, [graphPrefs.rollWaveMaxSec, graphPrefs.rollWaveWindowMs, captureOpts.rate_hz]);
 
   const [acCoupling, setAcCoupling] = useState(initialPrefs.acCoupling);
   const [adcMillivolts, setAdcMillivolts] = useState(initialPrefs.adcMillivolts);
@@ -273,6 +313,7 @@ export const App: React.FC = () => {
       rollSubMode: graphPrefs.rollSubMode,
       rollWindowSec: graphPrefs.rollWindowSec,
       rollWaveWindowMs: graphPrefs.rollWaveWindowMs,
+      rollWaveMaxSec: graphPrefs.rollWaveMaxSec,
       trendIntervalMs: graphPrefs.trendIntervalMs,
       trendCycleLock: graphPrefs.trendCycleLock,
       recBudgetMb: graphPrefs.recBudgetMb,
@@ -450,6 +491,21 @@ export const App: React.FC = () => {
         );
         const recSnap = recRingRef.current.append(rawDs);
         setRecWave(recSnap);
+        if (recSnap.length >= 2) {
+          if (recViewportFixedRef.current && recPinnedRangeRef.current) {
+            const nextZ = zoomFromPinnedRange(
+              recSnap.ring.oldestSampleId,
+              recSnap.length,
+              recPinnedRangeRef.current,
+            );
+            recZoomRef.current = nextZ;
+            setRecZoom(nextZ);
+          } else if (!recViewportFixedRef.current && recRollingSpanRef.current !== null) {
+            const nextZ = zoomFromRollingSpan(recSnap.length, recRollingSpanRef.current);
+            recZoomRef.current = nextZ;
+            setRecZoom(nextZ);
+          }
+        }
 
         if (newRecPts.length > 0) {
           const minT = recSnap.oldestTimeMs - 2000;
@@ -532,6 +588,13 @@ export const App: React.FC = () => {
         });
       }
       // Store untouched RAW samples in RollWaveRing so FLT can be toggled/tweaked retroactively!
+      const needRollMb = calcRollWaveBudgetMb(
+        graphPrefsRef.current.rollWaveMaxSec,
+        rawDs.header.achievedRateHz || captureOptsRef.current.rate_hz || 80000,
+      );
+      if (rollWaveRingRef.current.budgetBytes < needRollMb * 1048576) {
+        rollWaveRingRef.current.setBudgetMb(needRollMb);
+      }
       setRollWave(rollWaveRingRef.current.append(rawDs));
 
       if (dropped > 0) {
@@ -709,6 +772,11 @@ export const App: React.FC = () => {
           recDropsRef.current = 0;
           setRecTotalDrops(0);
           setRecGapEvents(0);
+          recViewportFixedRef.current = false;
+          setRecViewportFixed(false);
+          recPinnedRangeRef.current = null;
+          recRollingSpanRef.current = null;
+          recZoomRef.current = { start: 0, end: 1 };
           setRecZoom({ start: 0, end: 1 });
         }
       } else {
@@ -870,6 +938,89 @@ export const App: React.FC = () => {
     [addLog],
   );
 
+  const handleSetRecViewportFixed = useCallback((fixed: boolean) => {
+    const ring = recRingRef.current;
+    if (fixed) {
+      recViewportFixedRef.current = true;
+      setRecViewportFixed(true);
+      if (ring.length >= 2) {
+        const pinned = computePinnedSampleRange(ring.oldestSampleId, ring.length, recZoomRef.current);
+        recPinnedRangeRef.current = pinned;
+        recRollingSpanRef.current = null;
+        const nextZ = zoomFromPinnedRange(ring.oldestSampleId, ring.length, pinned);
+        recZoomRef.current = nextZ;
+        setRecZoom(nextZ);
+      }
+    } else {
+      recViewportFixedRef.current = false;
+      setRecViewportFixed(false);
+      if (ring.length >= 2) {
+        const z = recZoomRef.current;
+        let span: number | null = null;
+        if (recPinnedRangeRef.current) {
+          span = recPinnedRangeRef.current.endSampleId - recPinnedRangeRef.current.startSampleId;
+        } else if (z.start > 1e-5 || z.end < 1 - 1e-5) {
+          span = Math.round((z.end - z.start) * (ring.length - 1));
+        }
+        if (span !== null && span >= ring.length - 1) {
+          span = null;
+        }
+        recPinnedRangeRef.current = null;
+        recRollingSpanRef.current = span;
+        const nextZ = zoomFromRollingSpan(ring.length, span);
+        recZoomRef.current = nextZ;
+        setRecZoom(nextZ);
+      } else {
+        recPinnedRangeRef.current = null;
+        recRollingSpanRef.current = null;
+      }
+    }
+  }, []);
+
+  const handleChangeRecZoom: React.Dispatch<React.SetStateAction<{ start: number; end: number }>> =
+    useCallback((action) => {
+      const next = typeof action === 'function' ? action(recZoomRef.current) : action;
+      recZoomRef.current = next;
+      setRecZoom(next);
+
+      const ring = recRingRef.current;
+      if (ring.length < 2) return;
+      const isFull = next.start <= 1e-5 && next.end >= 1 - 1e-5;
+
+      if (recViewportFixedRef.current) {
+        recPinnedRangeRef.current = computePinnedSampleRange(ring.oldestSampleId, ring.length, next);
+        recRollingSpanRef.current = null;
+      } else if (isFull) {
+        recRollingSpanRef.current = null;
+        recPinnedRangeRef.current = null;
+      } else if (next.end < 0.995 && liveRunningRef.current) {
+        // User selected/panned to an earlier region while recording: auto-pin to FIXED so it doesn't drift away
+        recViewportFixedRef.current = true;
+        setRecViewportFixed(true);
+        recPinnedRangeRef.current = computePinnedSampleRange(ring.oldestSampleId, ring.length, next);
+        recRollingSpanRef.current = null;
+      } else {
+        recRollingSpanRef.current = Math.max(16, Math.round((next.end - next.start) * (ring.length - 1)));
+      }
+    }, []);
+
+  const handleResetRecZoom = useCallback(() => {
+    recViewportFixedRef.current = false;
+    setRecViewportFixed(false);
+    recPinnedRangeRef.current = null;
+    recRollingSpanRef.current = null;
+    recZoomRef.current = { start: 0, end: 1 };
+    setRecZoom({ start: 0, end: 1 });
+  }, []);
+
+  const handleChangeRollWaveMaxSec = useCallback((maxSec: RollWaveMaxSec) => {
+    setGraphPrefs((prev) => ({
+      ...prev,
+      rollWaveMaxSec: maxSec,
+      rollWaveWindowMs: clampRollWaveWindowMs(prev.rollWaveWindowMs, maxSec),
+    }));
+  }, []);
+
   const handleClearRec = useCallback(() => {
     setLiveRunning(false);
     recRingRef.current.clear();
@@ -879,6 +1030,11 @@ export const App: React.FC = () => {
     setRecTotalDrops(0);
     setRecGapEvents(0);
     recTrendAggRef.current.reset();
+    recViewportFixedRef.current = false;
+    setRecViewportFixed(false);
+    recPinnedRangeRef.current = null;
+    recRollingSpanRef.current = null;
+    recZoomRef.current = { start: 0, end: 1 };
     setRecZoom({ start: 0, end: 1 });
     addLog('SYS', 'info', 'REC_CLEAR', 'Cleared long-duration recording buffer (RAM freed)');
   }, [addLog]);
@@ -910,6 +1066,7 @@ export const App: React.FC = () => {
       rollSubMode: DEFAULT_WORKBENCH_PREFS.rollSubMode,
       rollWindowSec: DEFAULT_WORKBENCH_PREFS.rollWindowSec,
       rollWaveWindowMs: DEFAULT_WORKBENCH_PREFS.rollWaveWindowMs,
+      rollWaveMaxSec: DEFAULT_WORKBENCH_PREFS.rollWaveMaxSec,
       trendIntervalMs: DEFAULT_WORKBENCH_PREFS.trendIntervalMs,
       trendCycleLock: DEFAULT_WORKBENCH_PREFS.trendCycleLock,
       recBudgetMb: DEFAULT_WORKBENCH_PREFS.recBudgetMb,
@@ -1070,7 +1227,10 @@ export const App: React.FC = () => {
           recTotalDrops={recTotalDrops}
           recGapEvents={recGapEvents}
           recZoom={recZoom}
-          onChangeRecZoom={setRecZoom}
+          onChangeRecZoom={handleChangeRecZoom}
+          onResetRecZoom={handleResetRecZoom}
+          recViewportFixed={recViewportFixed}
+          onSetRecViewportFixed={handleSetRecViewportFixed}
           onClearRec={handleClearRec}
           rollHz={rollHz}
           streamGapless={streamGapless}
@@ -1120,6 +1280,8 @@ export const App: React.FC = () => {
           rollSubMode={graphPrefs.rollSubMode}
           rollWindowSec={graphPrefs.rollWindowSec}
           rollWaveWindowMs={graphPrefs.rollWaveWindowMs}
+          rollWaveMaxSec={graphPrefs.rollWaveMaxSec}
+          onChangeRollWaveMaxSec={handleChangeRollWaveMaxSec}
           waveZoom={waveZoom}
           filterCfg={filterCfg}
           adcMillivolts={adcMillivolts}

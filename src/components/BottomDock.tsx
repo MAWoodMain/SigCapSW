@@ -1,5 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { RollWaveSnapshot, RollWaveWindowMs } from '../lib/rollRing';
+import {
+  calcRollWaveBudgetMb,
+  ROLL_WAVE_MAX_SEC_OPTIONS,
+  RollWaveMaxSec,
+  RollWaveSnapshot,
+  RollWaveWindowMs,
+} from '../lib/rollRing';
 import {
   ComputedStats,
   computeRollRingStats,
@@ -37,6 +43,8 @@ interface BottomDockProps {
   rollSubMode: StoredRollSubMode;
   rollWindowSec: StoredRollTrendSec;
   rollWaveWindowMs: RollWaveWindowMs;
+  rollWaveMaxSec: RollWaveMaxSec;
+  onChangeRollWaveMaxSec: (s: RollWaveMaxSec) => void;
   waveZoom: { start: number; end: number };
   filterCfg: SoftFilterConfig;
   adcMillivolts: boolean;
@@ -93,6 +101,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   rollSubMode,
   rollWindowSec,
   rollWaveWindowMs,
+  rollWaveMaxSec,
+  onChangeRollWaveMaxSec,
   waveZoom,
   filterCfg,
   adcMillivolts,
@@ -157,8 +167,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           liveRunning,
         });
       }
-      const idx0 = Math.max(0, Math.floor(recZoom.start * (ringLen - 1)));
-      const idx1 = Math.min(ringLen - 1, Math.max(idx0 + 1, Math.ceil(recZoom.end * (ringLen - 1))));
+      const idx0 = Math.max(0, Math.min(ringLen - 2, Math.round(recZoom.start * (ringLen - 1))));
+      const idx1 = Math.min(ringLen - 1, Math.max(idx0 + 1, Math.round(recZoom.end * (ringLen - 1))));
       return computeRollRingStats({
         ring,
         startLogical: idx0,
@@ -692,6 +702,32 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   >
                     <option value={0}>Auto (max 0-drop: 2×@80k .. 64×@5k)</option>
                     <option value={1}>Off — 1× Raw (unaveraged)</option>
+                  </select>
+                </div>
+
+                <div className="field">
+                  <label>Roll Wave Max Window</label>
+                  <select
+                    className="select"
+                    value={rollWaveMaxSec}
+                    onChange={(e) => onChangeRollWaveMaxSec(Number(e.target.value) as RollWaveMaxSec)}
+                    title="Maximum timebase selectable in ROLL WAVE scope view (auto-sizes the browser Uint16 ring buffer)"
+                  >
+                    {ROLL_WAVE_MAX_SEC_OPTIONS.map((sec) => {
+                      const estRate = rollWave?.sampleRateHz || captureOpts.rate_hz || 80000;
+                      const estPts = sec * estRate;
+                      const ptsLbl =
+                        estPts >= 1_000_000
+                          ? `${(estPts / 1_000_000).toFixed(1)}M`
+                          : `${Math.round(estPts / 1000)}k`;
+                      const estMb = calcRollWaveBudgetMb(sec, estRate);
+                      return (
+                        <option key={sec} value={sec}>
+                          {sec >= 60 ? `${sec / 60} min (${sec}s)` : `${sec} s`}
+                          {sec === 30 ? ' · Default' : ''} ({ptsLbl} pts · ~{estMb} MB)
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
               </div>

@@ -17,7 +17,8 @@ import {
   resolveActiveFilterFreqs,
 } from '../lib/dsp';
 import {
-  ROLL_WAVE_WINDOWS_MS,
+  getRollWavePresets,
+  RollWaveMaxSec,
   RollWaveSnapshot,
   RollWaveWindowMs,
   WAVE_BUDGET_MB_OPTIONS,
@@ -39,6 +40,7 @@ export interface GraphDisplayPrefs {
   rollSubMode: StoredRollSubMode;
   rollWindowSec: StoredRollTrendSec;
   rollWaveWindowMs: RollWaveWindowMs;
+  rollWaveMaxSec: RollWaveMaxSec;
   trendIntervalMs: TrendIntervalMs;
   trendCycleLock: boolean;
   recBudgetMb: WaveBudgetMb;
@@ -60,6 +62,9 @@ interface WaveformGraphProps {
   recGapEvents: number;
   recZoom: { start: number; end: number };
   onChangeRecZoom: React.Dispatch<React.SetStateAction<{ start: number; end: number }>>;
+  onResetRecZoom: () => void;
+  recViewportFixed: boolean;
+  onSetRecViewportFixed: (fixed: boolean) => void;
   onClearRec: () => void;
   rollHz: number;
   streamGapless: boolean;
@@ -122,6 +127,9 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
   recGapEvents,
   recZoom,
   onChangeRecZoom,
+  onResetRecZoom,
+  recViewportFixed,
+  onSetRecViewportFixed,
   onClearRec,
   rollHz,
   streamGapless,
@@ -169,6 +177,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     rollSubMode,
     rollWindowSec,
     rollWaveWindowMs,
+    rollWaveMaxSec,
     trendIntervalMs,
     trendCycleLock,
     recBudgetMb,
@@ -301,10 +310,10 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     emptyReason: string | null;
   }>({ tMs: 0, version: -1, sliceKey: '', adcMv: false, fKey: '', v: null, i: null, sourceLabel: 'TAIL', emptyReason: null });
 
-  // Cached filtered slice for ROLL WAVE so mouse-hover crosshair never recomputes filtfilt
+  // Cached filtered slice for ROLL WAVE / REC so mouse-hover & FIXED view never recompute filtfilt
   const rollWaveFiltCacheRef = useRef<{
-    version: number;
-    baseLog: number;
+    ring: RollWaveSnapshot['ring'];
+    startSampleId: number;
     visCount: number;
     adcMv: boolean;
     fKey: string;
@@ -352,8 +361,14 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
             ? ringLen
             : Math.min(ringLen, Math.max(2, Math.round((rFs * rollWaveWindowMs) / 1000)));
         const winBase = ringLen - winLen;
-        const idx0 = Math.max(0, Math.floor(zCur.start * (winLen - 1)));
-        const idx1 = Math.min(winLen - 1, Math.max(idx0 + 1, Math.ceil(zCur.end * (winLen - 1))));
+        const idx0 =
+          viewMode === 'rec'
+            ? Math.max(0, Math.min(winLen - 2, Math.round(zCur.start * (winLen - 1))))
+            : Math.max(0, Math.floor(zCur.start * (winLen - 1)));
+        const idx1 =
+          viewMode === 'rec'
+            ? Math.min(winLen - 1, Math.max(idx0 + 1, Math.round(zCur.end * (winLen - 1))))
+            : Math.min(winLen - 1, Math.max(idx0 + 1, Math.ceil(zCur.end * (winLen - 1))));
         const visCount = idx1 - idx0 + 1;
         const nFft = largestPow2(visCount, maxN);
         if (nFft < 16) {
@@ -378,15 +393,17 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       }
 
       const sourceLabel = useViewport ? 'VIEW' : nonViewLabel;
-      const sliceKey = `${viewMode}|${sourceLabel}|${startLog}|${count}`;
+      const startSampleId = ring.oldestSampleId + startLog;
+      const sliceKey = `${viewMode}|${sourceLabel}|${startSampleId}|${count}`;
       const cache = rollFftCacheRef.current;
       const now = performance.now();
       const sliceChanged = cache.sliceKey !== sliceKey || cache.adcMv !== adcMillivolts || cache.fKey !== filterKey;
+      const pinnedRecHit = viewMode === 'rec' && recViewportFixed && useViewport && !sliceChanged;
       const needRecompute =
         !cache.v ||
         !cache.i ||
         sliceChanged ||
-        (cache.version !== activeSnap.version && (now - cache.tMs >= 80 || !liveRunning));
+        (!pinnedRecHit && cache.version !== activeSnap.version && (now - cache.tMs >= 80 || !liveRunning));
       if (!needRecompute) {
         return {
           fftV: cache.v,
@@ -472,6 +489,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     recShowFft,
     recZoom.start,
     recZoom.end,
+    recViewportFixed,
     rollWaveWindowMs,
     zoom.start,
     zoom.end,
@@ -1422,10 +1440,11 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       let decodedI: Float64Array | null = null;
       if (canFilterSlice) {
         const fc = rollWaveFiltCacheRef.current;
+        const startSampleId = ring.oldestSampleId + baseLog;
         if (
           fc &&
-          fc.version === rollWave.version &&
-          fc.baseLog === baseLog &&
+          fc.ring === ring &&
+          fc.startSampleId === startSampleId &&
           fc.visCount === visCount &&
           fc.adcMv === adcMillivolts &&
           fc.fKey === filterKey
@@ -1440,8 +1459,8 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
           decodedV = filtered.v.subarray(padLft, padLft + visCount);
           decodedI = filtered.i.subarray(padLft, padLft + visCount);
           rollWaveFiltCacheRef.current = {
-            version: rollWave.version,
-            baseLog,
+            ring,
+            startSampleId,
             visCount,
             adcMv: adcMillivolts,
             fKey: filterKey,
@@ -1886,21 +1905,22 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       ctx.restore();
 
       // 2) BOTTOM/MIDDLE PANE: FULL-RESOLUTION RAW WAVEFORM
-      const idx0 = Math.max(0, Math.floor(recZoom.start * (ringLen - 1)));
-      const idx1 = Math.min(ringLen - 1, Math.max(idx0 + 1, Math.ceil(recZoom.end * (ringLen - 1))));
+      const idx0 = Math.max(0, Math.min(ringLen - 2, Math.round(recZoom.start * (ringLen - 1))));
+      const idx1 = Math.min(ringLen - 1, Math.max(idx0 + 1, Math.round(recZoom.end * (ringLen - 1))));
       const visCount = idx1 - idx0 + 1;
 
-      const filtLimit = liveRunning ? 65_536 : 250_000;
+      const filtLimit = liveRunning && !recViewportFixed ? 65_536 : 250_000;
       const canFilterSlice = filterCfg.enabled && visCount <= filtLimit;
       const skippedLiveFilt = filterCfg.enabled && !canFilterSlice;
       let decodedV: Float64Array | null = null;
       let decodedI: Float64Array | null = null;
       if (canFilterSlice) {
         const fc = rollWaveFiltCacheRef.current;
+        const startSampleId = ring.oldestSampleId + idx0;
         if (
           fc &&
-          fc.version === recWave.version &&
-          fc.baseLog === idx0 &&
+          fc.ring === ring &&
+          fc.startSampleId === startSampleId &&
           fc.visCount === visCount &&
           fc.adcMv === adcMillivolts &&
           fc.fKey === filterKey
@@ -1915,8 +1935,8 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
           decodedV = filtered.v.subarray(padLft, padLft + visCount);
           decodedI = filtered.i.subarray(padLft, padLft + visCount);
           rollWaveFiltCacheRef.current = {
-            version: recWave.version,
-            baseLog: idx0,
+            ring,
+            startSampleId,
             visCount,
             adcMv: adcMillivolts,
             fKey: filterKey,
@@ -2099,7 +2119,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
       ctx.fillText(
-        `RAW WAVEFORM · ${fmtElapsed(t0S)} → ${fmtElapsed(t1S)} (Δ ${formatDurationSec(durS)} · ${visCount.toLocaleString()} pts${skippedLiveFilt ? (liveRunning ? ' · raw >65k live' : ' · raw >250k') : filterCfg.enabled ? ' · FLT ON' : ''})`,
+        `RAW WAVEFORM${recViewportFixed ? (liveRunning ? ' [📌 FIXED · REC LIVE]' : ' [📌 FIXED]') : liveRunning ? ' [▶ ROLLING]' : ''} · ${fmtElapsed(t0S)} → ${fmtElapsed(t1S)} (Δ ${formatDurationSec(durS)} · ${visCount.toLocaleString()} pts${skippedLiveFilt ? (liveRunning && !recViewportFixed ? ' · raw >65k live' : ' · raw >250k') : filterCfg.enabled ? ' · FLT ON' : ''})`,
         padL + 6,
         waveTop + 4,
       );
@@ -2416,9 +2436,11 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     recOvZoom,
     recShowFft,
     recSyncOverview,
+    recViewportFixed,
     rollSubMode,
     rollWindowSec,
     rollWaveWindowMs,
+    rollWaveMaxSec,
     trendIntervalMs,
     trendCycleLock,
     rollClockMs,
@@ -2679,7 +2701,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
 
   const resetAllZoom = () => {
     if (viewMode === 'rec') {
-      onChangeRecZoom({ start: 0, end: 1 });
+      onResetRecZoom();
       setRecOvZoom({ start: 0, end: 1 });
     } else {
       setZoom({ start: 0, end: 1 });
@@ -2870,6 +2892,22 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
                   {trendCycleLock ? 'CYC LOCK' : 'FIXED'}
                 </button>
               </div>
+              <div className="seg-group" role="group" aria-label="Recorder viewport tracking">
+                <button
+                  className={`seg-btn ${!recViewportFixed ? 'active' : ''}`}
+                  onClick={() => onSetRecViewportFixed(false)}
+                  title="Roll viewport with incoming live data (tracks the right edge while recording)"
+                >
+                  ▶ ROLL
+                </button>
+                <button
+                  className={`seg-btn ${recViewportFixed ? 'active' : ''}`}
+                  onClick={() => onSetRecViewportFixed(true)}
+                  title="Pin viewport to a fixed section so you can inspect it while recording continues"
+                >
+                  📌 FIXED
+                </button>
+              </div>
               <button
                 className={`btn ${recSyncOverview ? 'btn-active' : ''}`}
                 onClick={() => setRecSyncOverview((v) => !v)}
@@ -2975,19 +3013,25 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
                 </>
               ) : (
                 <div className="seg-group" role="group" aria-label="Rolling waveform window">
-                  {ROLL_WAVE_WINDOWS_MS.map((ms) => (
-                    <button
-                      key={ms}
-                      className={`seg-btn ${rollWaveWindowMs === ms ? 'active' : ''}`}
-                      onClick={() => {
-                        setRollWaveWindowMs(ms);
-                        setZoom({ start: 0, end: 1 });
-                      }}
-                      title={`Display last ${ms >= 1000 ? `${ms / 1000} s` : `${ms} ms`} of continuous waveform ring`}
-                    >
-                      {ms >= 1000 ? `${ms / 1000}s` : `${ms}ms`}
-                    </button>
-                  ))}
+                  {(() => {
+                    const presets = getRollWavePresets(rollWaveMaxSec);
+                    const opts = presets.includes(rollWaveWindowMs)
+                      ? presets
+                      : [...presets, rollWaveWindowMs].sort((a, b) => a - b);
+                    return opts.map((ms) => (
+                      <button
+                        key={ms}
+                        className={`seg-btn ${rollWaveWindowMs === ms ? 'active' : ''}`}
+                        onClick={() => {
+                          setRollWaveWindowMs(ms);
+                          setZoom({ start: 0, end: 1 });
+                        }}
+                        title={`Display last ${ms >= 1000 ? `${ms / 1000} s` : `${ms} ms`} of continuous waveform ring (max ${rollWaveMaxSec} s in Capture Settings)`}
+                      >
+                        {ms >= 1000 ? `${ms / 1000}s` : `${ms}ms`}
+                      </button>
+                    ));
+                  })()}
                 </div>
               )}
               <button className="btn" onClick={onClearRoll} title="Clear rolling history buffer">
