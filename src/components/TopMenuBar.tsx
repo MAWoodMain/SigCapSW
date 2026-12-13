@@ -135,6 +135,16 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
               <button className="menu-item" disabled={!connected} onClick={act(() => onOpenModal('diag'))}>
                 <span>Diagnostics &amp; Self-Test…</span>
               </button>
+              <a
+                className="menu-item"
+                href="https://mawoodmain.github.io/SigCapFW/"
+                target="_blank"
+                rel="noreferrer"
+                style={{ textDecoration: 'none' }}
+                onClick={() => setOpenMenu(null)}
+              >
+                <span>Flash Latest Firmware (USB-C) ↗</span>
+              </a>
               <div className="menu-sep" />
               <button className="menu-item" disabled={!connected} onClick={act(onDisconnect)}>
                 <span>Disconnect</span>
@@ -350,6 +360,16 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                 <span>About SigCap &amp; Links…</span>
               </button>
               <div className="menu-sep" />
+              <a
+                className="menu-item"
+                href="https://mawoodmain.github.io/SigCapFW/"
+                target="_blank"
+                rel="noreferrer"
+                style={{ textDecoration: 'none' }}
+                onClick={() => setOpenMenu(null)}
+              >
+                <span>Web Firmware Flasher (USB-C) ↗</span>
+              </a>
               <a
                 className="menu-item"
                 href="https://github.com/MAWoodMain/SigCapFW/releases"

@@ -316,6 +316,16 @@ const ConnectModal: React.FC<{
               >
                 ALL PORTS…
               </button>
+              <a
+                className="btn btn-lg"
+                href="https://mawoodmain.github.io/SigCapFW/"
+                target="_blank"
+                rel="noreferrer"
+                style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center' }}
+                title="Open SigCapFW GitHub Pages Web Flasher to flash the latest ESP32-S3 firmware over USB-C"
+              >
+                ⚡ FLASH FW ↗
+              </a>
             </div>
           </div>
 
@@ -1380,7 +1390,8 @@ const AboutModal: React.FC<{ onClose: () => void }> = ({ onClose }) => (
         <table className="kv-table">
           <tbody>
             <tr><td>Web App Repo</td><td><a href="https://github.com/MAWoodMain/SigCapSW" target="_blank" rel="noreferrer" style={{ color: 'var(--metric-voltage)' }}>MAWoodMain/SigCapSW</a></td></tr>
-            <tr><td>Firmware Repo</td><td><a href="https://github.com/MAWoodMain/SigCapFW" target="_blank" rel="noreferrer" style={{ color: 'var(--metric-voltage)' }}>MAWoodMain/SigCapFW (v0.2.0+)</a></td></tr>
+            <tr><td>Web Firmware Flasher</td><td><a href="https://mawoodmain.github.io/SigCapFW/" target="_blank" rel="noreferrer" style={{ color: 'var(--metric-voltage)' }}>mawoodmain.github.io/SigCapFW ↗</a></td></tr>
+            <tr><td>Firmware Repo</td><td><a href="https://github.com/MAWoodMain/SigCapFW" target="_blank" rel="noreferrer" style={{ color: 'var(--metric-voltage)' }}>MAWoodMain/SigCapFW (v0.5.1+)</a></td></tr>
             <tr><td>Hardware Repo</td><td><a href="https://github.com/MAWoodMain/SigCapHW" target="_blank" rel="noreferrer" style={{ color: 'var(--metric-voltage)' }}>MAWoodMain/SigCapHW (REV A)</a></td></tr>
             <tr><td>Aesthetic Inspiration</td><td><a href="https://github.com/T76-org/drpd" target="_blank" rel="noreferrer" style={{ color: 'var(--metric-voltage)' }}>T76-org/drpd</a></td></tr>
           </tbody>
