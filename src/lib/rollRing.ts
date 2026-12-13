@@ -184,6 +184,7 @@ export class RollWaveRing {
   length = 0;
   totalWritten = 0;
   sampleRateHz = 0;
+  originTimeMs = 0;
   latestTimeMs = 0;
   gapSampleIds: number[] = [];
   version = 0;
@@ -226,6 +227,9 @@ export class RollWaveRing {
 
   get oldestTimeMs(): number {
     if (this.length <= 0 || !(this.sampleRateHz > 0)) return this.latestTimeMs;
+    if (this.originTimeMs > 0) {
+      return this.originTimeMs + (this.oldestSampleId / this.sampleRateHz) * 1000;
+    }
     return this.latestTimeMs - (this.length / this.sampleRateHz) * 1000;
   }
 
@@ -249,6 +253,7 @@ export class RollWaveRing {
     this.slabs = [];
     this.length = 0;
     this.totalWritten = 0;
+    this.originTimeMs = 0;
     this.latestTimeMs = 0;
     this.gapSampleIds = [];
     this.atCapacity = false;
@@ -375,7 +380,22 @@ export class RollWaveRing {
     }
 
     this.totalWritten += allowedN;
-    this.latestTimeMs = ds.timestampMs || Date.now();
+    const arrivalMs = ds.timestampMs || Date.now();
+    if (this.originTimeMs === 0) {
+      this.originTimeMs = arrivalMs - (this.totalWritten / fs) * 1000;
+    } else if (ds.header.droppedSamples > 0) {
+      this.originTimeMs += (ds.header.droppedSamples / fs) * 1000;
+    }
+    const sampleClockNowMs = this.originTimeMs + (this.totalWritten / fs) * 1000;
+    // Stay strictly locked to the hardware sample clock during continuous streaming (eliminates
+    // Wi-Fi TCP arrival jitter on Overview Trend & ABS T labels), while still re-anchoring if
+    // the user stops and resumes recording after a >2 s pause.
+    if (Math.abs(arrivalMs - sampleClockNowMs) > 2000) {
+      this.originTimeMs = arrivalMs - (this.totalWritten / fs) * 1000;
+      this.latestTimeMs = arrivalMs;
+    } else {
+      this.latestTimeMs = sampleClockNowMs;
+    }
     if (this.stopWhenFull) {
       if (this.length >= this.maxSamples) this.atCapacity = true;
     } else {

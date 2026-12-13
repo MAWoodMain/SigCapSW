@@ -483,14 +483,15 @@ export const App: React.FC = () => {
         tKind === 'usb' ? 'USB' : tKind === 'network' ? 'NET' : 'DEMO';
 
       if (target === 'rec') {
+        const recSnap = recRingRef.current.append(rawDs);
+        setRecWave(recSnap);
         const newRecPts = recTrendAggRef.current.pushChunk(
           ds,
           rawDs.vVolts,
           rawDs.metrics.vAcRms,
           freqSnap.freqHz ?? ds.metrics.estFreqHz,
+          recSnap.latestTimeMs,
         );
-        const recSnap = recRingRef.current.append(rawDs);
-        setRecWave(recSnap);
         if (recSnap.length >= 2) {
           if (recViewportFixedRef.current && recPinnedRangeRef.current) {
             const nextZ = zoomFromPinnedRange(

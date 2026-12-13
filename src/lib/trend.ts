@@ -172,6 +172,7 @@ export class TrendAggregator {
     rawVVolts: Float64Array,
     rawVAcRms: number,
     estFreqHz: number | null,
+    chunkEndMsOverride?: number,
   ): RollPoint[] {
     return this.pushArrays({
       vArr: filteredDs.vVolts,
@@ -181,7 +182,7 @@ export class TrendAggregator {
       rawVVolts,
       rawVAcRms,
       fs: filteredDs.header.achievedRateHz || filteredDs.header.requestedRateHz || 80000,
-      chunkEndMs: filteredDs.timestampMs || Date.now(),
+      chunkEndMs: chunkEndMsOverride ?? (filteredDs.timestampMs || Date.now()),
       dropped: filteredDs.header.droppedSamples || 0,
       estFreqHz,
       transferMs: filteredDs.transferMs,

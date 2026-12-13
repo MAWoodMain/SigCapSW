@@ -1726,8 +1726,8 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       }
 
       const ring = recWave.ring;
-      const ringLen = ring.length;
-      const wFs = ring.sampleRateHz || 80000;
+      const ringLen = Math.min(recWave.length, ring.length);
+      const wFs = recWave.sampleRateHz || ring.sampleRateHz || 80000;
       const totalDurSec = ringLen / wFs;
       const tOriginMs = recWave.oldestTimeMs;
       const tEndMs = recWave.latestTimeMs;

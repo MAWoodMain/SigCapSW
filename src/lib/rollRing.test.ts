@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { generateDemoDataset } from './dsp';
 import {
   calcRollWaveBudgetMb,
   clampRollWaveWindowMs,
   computePinnedSampleRange,
   DEFAULT_ROLL_WAVE_MAX_SEC,
   getRollWavePresets,
+  RollWaveRing,
   zoomFromPinnedRange,
   zoomFromRollingSpan,
 } from './rollRing';
@@ -88,5 +90,27 @@ describe('REC viewport FIXED pinning vs ROLL tracking', () => {
     expect(z2.end).toBe(1);
     expect(Math.round((z2.end - z2.start) * 200_000)).toBe(10_000);
     expect(Math.round(z2.start * 200_000)).toBe(190_000);
+  });
+
+  it('keeps oldestTimeMs rock-solid across ±45 ms Wi-Fi chunk arrival jitter', () => {
+    const ring = new RollWaveRing(4);
+    const fs = 10_000;
+    const chunk = 400; // 40 ms per chunk
+    const t0 = 1_700_000_000_000;
+    const jitters = [0, +38, -27, +44, -19, +31, -41, +12];
+    let firstOldest: number | null = null;
+
+    for (let k = 0; k < jitters.length; k++) {
+      const ds = generateDemoDataset(k + 1, chunk, fs);
+      ds.timestampMs = t0 + (k + 1) * 40 + jitters[k];
+      const snap = ring.append(ds);
+      if (firstOldest === null) {
+        firstOldest = snap.oldestTimeMs;
+      } else {
+        // Must have literally 0 ms drift despite ±45 ms TCP arrival jitter
+        expect(snap.oldestTimeMs).toBeCloseTo(firstOldest, 6);
+      }
+      expect(snap.latestTimeMs - snap.oldestTimeMs).toBeCloseTo((k + 1) * 40, 6);
+    }
   });
 });
