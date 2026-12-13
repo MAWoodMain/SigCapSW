@@ -609,8 +609,8 @@ export class HttpNetworkTransport implements SigCapTransport {
       throw new ContinuousStreamUnsupportedError();
     }
     const qs = new URLSearchParams({
-      rate_hz: String(Math.max(500, Math.min(160000, Math.round(opts.rate_hz)))),
-      chunk: String(Math.max(64, Math.min(4096, Math.round(opts.chunk)))),
+      rate_hz: String(Math.max(500, Math.min(320000, Math.round(opts.rate_hz)))),
+      chunk: String(Math.max(64, Math.min(8192, Math.round(opts.chunk)))),
       sclk_hz: String(opts.sclk_hz || 26666667),
       osr: String(opts.osr ?? 0),
     });

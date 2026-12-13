@@ -863,20 +863,26 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                       onChangeCaptureOpts({
                         ...captureOpts,
                         rate_hz: rate,
-                        count: Math.max(64, Math.min(4096, Math.round(rate * 0.04))),
+                        count: rate > 200000 ? Math.round(rate * 0.02) : Math.max(64, Math.min(8192, Math.round(rate * 0.04))),
                         mode: 'll',
                         sclk_hz: 26666667,
                       });
                     }}
                     title="Simultaneous output sample rate per channel (lower rates enable higher hardware OSR and lower current noise floor)"
                   >
-                    <option value={5000}>5 kSPS (64× OSR · ~7 mA floor)</option>
-                    <option value={10000}>10 kSPS (34× OSR · ~9 mA floor)</option>
-                    <option value={20000}>20 kSPS (17× OSR · ~13 mA floor)</option>
-                    <option value={40000}>40 kSPS (7× OSR · ~20 mA floor)</option>
-                    <option value={50000}>50 kSPS (5× OSR · ~23 mA floor)</option>
-                    <option value={80000}>80 kSPS (2× OSR · gapless max)</option>
-                    <option value={100000}>100 kSPS (1× · near ceiling)</option>
+                    <option value={5000}>5 kSPS (64× OSR · ~6.7 mA raw)</option>
+                    <option value={10000}>10 kSPS (36× OSR · ~8.6 mA raw)</option>
+                    <option value={20000}>20 kSPS (18× OSR · ~13 mA raw)</option>
+                    <option value={40000}>40 kSPS (9× OSR · ~18 mA raw / 11 mA flt)</option>
+                    <option value={50000}>50 kSPS (7× OSR · ~21 mA raw / 11 mA flt)</option>
+                    <option value={80000}>80 kSPS (4× OSR · ~30 mA raw / 14 mA flt)</option>
+                    <option value={100000}>100 kSPS (3× OSR · ~30 mA raw / 11 mA flt)</option>
+                    <option value={120000}>120 kSPS (2× OSR · ~51 mA raw / 12 mA flt)</option>
+                    <option value={160000}>160 kSPS (1× · 80 kHz Nyquist)</option>
+                    <option value={200000}>200 kSPS (1× · 100 kHz BW · 13 mA flt)</option>
+                    <option value={250000}>250 kSPS (1× · 0–120 kHz clean · 12 mA flt)</option>
+                    <option value={300000}>300 kSPS (1× · 150 kHz BW · 13 mA flt)</option>
+                    <option value={320000}>320 kSPS (1× · max gapless · 160 kHz BW)</option>
                   </select>
                 </div>
 
@@ -890,7 +896,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     }
                     title="Core-1 IRAM LL-2SDO boxcar oversampling averages raw ADC conversions before decimation to lower noise floor"
                   >
-                    <option value={0}>Auto (max 0-drop: 2×@80k .. 64×@5k)</option>
+                    <option value={0}>Auto (max 0-drop: 4×@80k .. 64×@5k)</option>
                     <option value={1}>Off — 1× Raw (unaveraged)</option>
                   </select>
                 </div>

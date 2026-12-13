@@ -198,7 +198,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                   onApplyPreset({ rate_hz: 20000, mode: 'll', sclk_hz: 26666667, osr: 0 }, { startLive: true }),
                 )}
               >
-                <span>20 kSPS · 17× OSR (~13 mA floor)</span>
+                <span>20 kSPS · 18× OSR (~13 mA raw)</span>
               </button>
               <button
                 className="menu-item"
@@ -206,7 +206,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                   onApplyPreset({ rate_hz: 40000, mode: 'll', sclk_hz: 26666667, osr: 0 }, { startLive: true }),
                 )}
               >
-                <span>40 kSPS · 7× OSR (~20 mA floor)</span>
+                <span>40 kSPS · 9× OSR (~18 mA raw / 11 mA flt)</span>
               </button>
               <button
                 className="menu-item"
@@ -214,7 +214,23 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                   onApplyPreset({ rate_hz: 80000, mode: 'll', sclk_hz: 26666667, osr: 0 }, { startLive: true }),
                 )}
               >
-                <span>80 kSPS · 2× OSR (Gapless max · NILM)</span>
+                <span>80 kSPS · 4× OSR (~14 mA flt · NILM)</span>
+              </button>
+              <button
+                className="menu-item"
+                onClick={act(() =>
+                  onApplyPreset({ rate_hz: 250000, mode: 'll', sclk_hz: 26666667, osr: 0 }, { startLive: true }),
+                )}
+              >
+                <span>250 kSPS · 1× (0–120 kHz clean · 12 mA flt)</span>
+              </button>
+              <button
+                className="menu-item"
+                onClick={act(() =>
+                  onApplyPreset({ rate_hz: 320000, mode: 'll', sclk_hz: 26666667, osr: 0 }, { startLive: true }),
+                )}
+              >
+                <span>320 kSPS · 1× (Max gapless · 160 kHz BW)</span>
               </button>
               <div className="menu-sep" />
               <button className="menu-item" onClick={act(onResetCaptureDefaults)}>

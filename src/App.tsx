@@ -558,8 +558,9 @@ export const App: React.FC = () => {
     if (useContinuous && transport.streamContinuous) {
       const ac = new AbortController();
       const rawRate = captureOpts.rate_hz || 80000;
-      const rateHz = Math.max(500, Math.min(160000, rawRate));
-      const chunk = Math.max(64, Math.min(4096, Math.round(rateHz * 0.04)));
+      const rateHz = Math.max(500, Math.min(320000, rawRate));
+      // Align chunk size to exact 20 ms (1×50 Hz cycle) or 40 ms (2×50 Hz cycles) to prevent partial-cycle KPI bounce
+      const chunk = rateHz > 200000 ? Math.round(rateHz * 0.02) : Math.max(64, Math.min(8192, Math.round(rateHz * 0.04)));
 
       mainsFreqTrackerRef.current.reset(true);
       recTrendAggRef.current.reset();
@@ -813,7 +814,7 @@ export const App: React.FC = () => {
         const next: CaptureOptions = {
           ...prev,
           ...preset,
-          count: Math.max(64, Math.min(4096, Math.round(rate * 0.04))),
+          count: rate > 200000 ? Math.round(rate * 0.02) : Math.max(64, Math.min(8192, Math.round(rate * 0.04))),
         };
         addLog('SYS', 'info', 'PRESET', `Sample rate set to ${(next.rate_hz / 1000).toFixed(0)} kSPS`);
         return next;

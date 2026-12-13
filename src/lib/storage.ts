@@ -85,9 +85,9 @@ export function sanitizePrefs(raw: unknown): WorkbenchPrefs {
     ? r.captureOpts
     : {}) as Record<string, unknown>;
   const rawRate = isFiniteNum(rawCap.rate_hz) ? Math.round(rawCap.rate_hz) : def.captureOpts.rate_hz;
-  const clampedRate = rawRate >= 5000 && rawRate <= 160000 ? rawRate : def.captureOpts.rate_hz;
+  const clampedRate = rawRate >= 5000 && rawRate <= 320000 ? rawRate : def.captureOpts.rate_hz;
   const captureOpts: CaptureOptions = {
-    count: Math.max(64, Math.min(4096, Math.round(clampedRate * 0.04))),
+    count: clampedRate > 200000 ? Math.round(clampedRate * 0.02) : Math.max(64, Math.min(8192, Math.round(clampedRate * 0.04))),
     rate_hz: clampedRate,
     mode: 'll',
     sclk_hz: 26666667,
