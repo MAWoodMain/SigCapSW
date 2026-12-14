@@ -12,6 +12,10 @@ import {
   estimateMainsFrequency,
   MainsFreqTracker,
 } from './lib/dsp';
+import {
+  parseDirectConnectParams,
+  syncDirectConnectUrl,
+} from './lib/directConnect';
 import { ExportDataBundle } from './lib/export';
 import {
   computePinnedSampleRange,
@@ -191,6 +195,7 @@ export const App: React.FC = () => {
   const [lastNetworkHost, setLastNetworkHost] = useState<string | null>(initialPrefs.lastNetworkHost);
   const [wasConnectedNetwork, setWasConnectedNetwork] = useState(initialPrefs.wasConnectedNetwork);
   const [activeModal, setActiveModal] = useState<ModalId>('none');
+  const [connectModalPrefill, setConnectModalPrefill] = useState<{ host?: string; error?: string } | null>(null);
 
   const [theme, setTheme] = useState<'dark' | 'light'>(() =>
     localStorage.getItem(LS_THEME) === 'light' ? 'light' : 'dark',
@@ -470,6 +475,7 @@ export const App: React.FC = () => {
   const connectUsb = useCallback(
     async (allPorts: boolean) => {
       await disconnect(true);
+      syncDirectConnectUrl(null);
       const t = await WebSerialTransport.connect({
         allPorts,
         onLine: (line) => {
@@ -486,6 +492,7 @@ export const App: React.FC = () => {
       });
       transportRef.current = t;
       setTransport(t);
+      setConnectModalPrefill(null);
       const { s } = await refreshDeviceState(t);
       addLog('USB', 'ok', 'CONNECTED', `${t.label} · ${s.board} ${s.rev} v${s.fw_version} (${s.power_source})`);
       setCaptureOpts((prev) => ({ ...prev, count: Math.min(prev.count, 2048) }));
@@ -500,20 +507,48 @@ export const App: React.FC = () => {
       const t = await HttpNetworkTransport.connect(host);
       transportRef.current = t;
       setTransport(t);
+      setConnectModalPrefill(null);
       rememberHost(cleaned);
       setLastNetworkHost(cleaned);
       setWasConnectedNetwork(true);
+      syncDirectConnectUrl(cleaned);
       const { s } = await refreshDeviceState(t);
       addLog('NET', 'ok', 'CONNECTED', `${t.label} · ${s.board} ${s.rev} v${s.fw_version} (${s.wifi.ip || cleaned})`);
     },
     [addLog, disconnect, refreshDeviceState, rememberHost],
   );
 
-  // Auto-reconnect to the last Network device on page load (USB requires a browser user gesture)
+  // Direct-connect via URL query (?host=sigcap-xxxx.local, e.g. from unit QR label),
+  // falling back to auto-reconnecting to the last Network device on page load.
   const autoConnectTriedRef = useRef(false);
   useEffect(() => {
     if (autoConnectTriedRef.current) return;
     autoConnectTriedRef.current = true;
+
+    const direct = parseDirectConnectParams(window.location.search);
+    if (direct) {
+      rememberHost(direct.host);
+      addLog(
+        'SYS',
+        'info',
+        'DIRECT_CONNECT',
+        `Direct-connect link (?${direct.paramName}=${direct.host}) — connecting…`,
+      );
+      void connectNetwork(direct.host)
+        .then(() => {
+          if (direct.autoLive) {
+            setLiveRunning(true);
+          }
+        })
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          addLog('SYS', 'warn', 'DIRECT_CONNECT', `Direct connect to ${direct.host} failed (${msg})`);
+          setConnectModalPrefill({ host: direct.host, error: msg });
+          setActiveModal('connect');
+        });
+      return;
+    }
+
     if (!initialPrefs.autoReconnect || !initialPrefs.wasConnectedNetwork || !initialPrefs.lastNetworkHost) {
       return;
     }
@@ -527,10 +562,12 @@ export const App: React.FC = () => {
         `Auto-reconnect to ${targetHost} failed (${err instanceof Error ? err.message : String(err)})`,
       );
     });
-  }, [addLog, connectNetwork, initialPrefs]);
+  }, [addLog, connectNetwork, initialPrefs, rememberHost]);
 
   const startDemo = useCallback(async () => {
     await disconnect(true);
+    syncDirectConnectUrl(null);
+    setConnectModalPrefill(null);
     const t = new DemoTransport();
     transportRef.current = t;
     setTransport(t);
@@ -969,7 +1006,12 @@ export const App: React.FC = () => {
 
       <Modals
         activeModal={activeModal}
-        onClose={() => setActiveModal('none')}
+        onClose={() => {
+          setActiveModal('none');
+          setConnectModalPrefill(null);
+        }}
+        initialConnectHost={connectModalPrefill?.host ?? null}
+        initialConnectError={connectModalPrefill?.error ?? null}
         transport={transport}
         transportKind={transportKind}
         status={status}

@@ -11,6 +11,7 @@ Visual aesthetic inspired by **[T76-org/drpd](https://github.com/T76-org/drpd)**
 - **Dual Transports + Built-in Demo Mode**
   - **USB WebSerial**: Native ESP32-S3 USB Serial/JTAG (`303A:1001`) without any external UART adapter; supports Wi-Fi provisioning (`api wifi b64`) and one-click handoff to Wi-Fi HTTP once an IP is assigned.
   - **Network (Wi-Fi / HTTP)**: Connects via mDNS (`sigcap-xxxx.local`) or IP using SigCapFW's CORS + Chrome Local Network Access (`Access-Control-Allow-Private-Network: true`) REST & raw binary API with end-to-end IEEE 802.3 CRC-32 verification.
+  - **Direct-Connect QR / Bookmark Links**: Open `https://mawoodmain.github.io/SigCapSW/?host=sigcap-xxxx.local` (also accepts `?connect=`, `?device=`, `?unit=xxxx`, and optional `&live=1`) to auto-connect directly to a specific unit from a printed enclosure QR label.
   - **Demo Simulation**: Synthesizes 230 Vrms 50 Hz mains + non-linear SMPS current harmonics + AMC chopper spurs at 200 kSPS so the full UI can be explored with no hardware connected.
 - **Instrument UI**
   - **Top Menu Bar**: `Device`, `Capture`, `Settings`, `Display`, and `Help` menus, connection status pill, and DRPD-style textured instrument headers.

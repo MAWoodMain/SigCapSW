@@ -26,6 +26,7 @@ import {
   WaveFieldKey,
 } from '../lib/export';
 import { formatDurationSec } from '../lib/stats';
+import { buildDirectConnectUrl } from '../lib/directConnect';
 import { isWebSerialSupported, SigCapTransport } from '../lib/transport';
 import {
   AdcRegsResponse,
@@ -48,6 +49,8 @@ import { ModalId } from './TopMenuBar';
 interface ModalsProps {
   activeModal: ModalId;
   onClose: () => void;
+  initialConnectHost?: string | null;
+  initialConnectError?: string | null;
   transport: SigCapTransport | null;
   transportKind: TransportKind;
   status: DeviceStatus | null;
@@ -94,6 +97,8 @@ function hex8(n: number | undefined): string {
 export const Modals: React.FC<ModalsProps> = ({
   activeModal,
   onClose,
+  initialConnectHost,
+  initialConnectError,
   transport,
   transportKind,
   status,
@@ -145,6 +150,8 @@ export const Modals: React.FC<ModalsProps> = ({
         <ConnectModal
           transportKind={transportKind}
           recentHosts={recentHosts}
+          initialHost={initialConnectHost}
+          initialError={initialConnectError}
           autoReconnect={autoReconnect}
           onChangeAutoReconnect={onChangeAutoReconnect}
           onConnectUsb={onConnectUsb}
@@ -229,6 +236,8 @@ export const Modals: React.FC<ModalsProps> = ({
 const ConnectModal: React.FC<{
   transportKind: TransportKind;
   recentHosts: string[];
+  initialHost?: string | null;
+  initialError?: string | null;
   autoReconnect: boolean;
   onChangeAutoReconnect: (v: boolean) => void;
   onConnectUsb: (allPorts: boolean) => Promise<void>;
@@ -239,6 +248,8 @@ const ConnectModal: React.FC<{
 }> = ({
   transportKind,
   recentHosts,
+  initialHost,
+  initialError,
   autoReconnect,
   onChangeAutoReconnect,
   onConnectUsb,
@@ -247,10 +258,31 @@ const ConnectModal: React.FC<{
   onDisconnect,
   onClose,
 }) => {
-  const [host, setHost] = useState(recentHosts[0] || 'sigcap-cd5c.local');
+  const [host, setHost] = useState(initialHost || recentHosts[0] || 'sigcap-cd5c.local');
   const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(initialError || null);
+  const [copiedLink, setCopiedLink] = useState(false);
   const webSerialOk = isWebSerialSupported();
+
+  useEffect(() => {
+    if (initialHost) setHost(initialHost);
+  }, [initialHost]);
+
+  useEffect(() => {
+    if (initialError) setError(initialError);
+  }, [initialError]);
+
+  const copyDirectLink = async () => {
+    if (!host.trim()) return;
+    try {
+      const link = buildDirectConnectUrl(window.location.href, host.trim());
+      await navigator.clipboard.writeText(link);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 1600);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   const run = async (tag: string, fn: () => Promise<void>) => {
     setBusy(tag);
@@ -380,13 +412,25 @@ const ConnectModal: React.FC<{
                 />
                 Auto-reconnect to last Network device on page load
               </label>
-              <button
-                type="submit"
-                className="btn btn-primary btn-lg"
-                disabled={!host.trim() || busy !== null}
-              >
-                {busy === 'net' ? 'CONNECTING…' : 'CONNECT NETWORK'}
-              </button>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="submit"
+                  className="btn btn-primary btn-lg"
+                  style={{ flex: '1 1 auto' }}
+                  disabled={!host.trim() || busy !== null}
+                >
+                  {busy === 'net' ? 'CONNECTING…' : 'CONNECT NETWORK'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-lg"
+                  disabled={!host.trim() || busy !== null}
+                  onClick={() => void copyDirectLink()}
+                  title="Copy a direct-connect URL (?host=...) for QR labels or bookmarks"
+                >
+                  {copiedLink ? '✓ COPIED LINK' : '🔗 DIRECT LINK'}
+                </button>
+              </div>
             </form>
           </div>
         </div>
