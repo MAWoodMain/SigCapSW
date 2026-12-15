@@ -89,6 +89,12 @@ export interface StreamStats {
   psram_peak: number;
 }
 
+export interface TelemetryConfig {
+  enabled: boolean;
+  port: number;
+  interval_ms: number;
+}
+
 export interface DeviceStatus {
   ok: boolean;
   board: string;
@@ -109,6 +115,7 @@ export interface DeviceStatus {
   boot_pressed: boolean;
   temp_c?: number;
   wifi: WifiStatus;
+  telemetry?: TelemetryConfig;
   adc?: {
     i_range_reg: number;
     i_range_name: string;

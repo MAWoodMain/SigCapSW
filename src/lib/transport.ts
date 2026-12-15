@@ -7,6 +7,7 @@ import {
   CaptureOptions,
   DeviceStatus,
   SelftestSummary,
+  TelemetryConfig,
   TransportKind,
   WifiConfigPayload,
   WifiNetwork,
@@ -32,6 +33,8 @@ export interface SigCapTransport {
   readonly label: string;
   disconnect(): Promise<void>;
   getStatus(): Promise<DeviceStatus>;
+  getTelemetry(): Promise<TelemetryConfig>;
+  setTelemetry(enabled: boolean): Promise<TelemetryConfig>;
   getWifi(): Promise<WifiStatus>;
   scanWifi(): Promise<WifiNetwork[]>;
   setWifi(cfg: WifiConfigPayload): Promise<WifiStatus>;
@@ -293,6 +296,14 @@ export class WebSerialTransport implements SigCapTransport {
     return this.execJson<DeviceStatus>('api status', 6000);
   }
 
+  getTelemetry(): Promise<TelemetryConfig> {
+    return this.execJson<TelemetryConfig>('api telemetry get', 6000);
+  }
+
+  setTelemetry(enabled: boolean): Promise<TelemetryConfig> {
+    return this.execJson<TelemetryConfig>(enabled ? 'api telemetry on' : 'api telemetry off', 6000);
+  }
+
   getWifi(): Promise<WifiStatus> {
     return this.execJson<WifiStatus>('api wifi get', 6000);
   }
@@ -494,6 +505,16 @@ export class HttpNetworkTransport implements SigCapTransport {
     return this.fetchJson<DeviceStatus>('/api/status');
   }
 
+  getTelemetry(): Promise<TelemetryConfig> {
+    return this.fetchJson<TelemetryConfig>('/api/telemetry');
+  }
+
+  setTelemetry(enabled: boolean): Promise<TelemetryConfig> {
+    return this.fetchJson<TelemetryConfig>('/api/telemetry', {
+      method: 'POST', body: JSON.stringify({ enabled }),
+    });
+  }
+
   getWifi(): Promise<WifiStatus> {
     return this.fetchJson<WifiStatus>('/api/wifi');
   }
@@ -688,6 +709,7 @@ export class DemoTransport implements SigCapTransport {
     v_v_per_v: 2 / 481,
     v_polarity: 1,
   };
+  private telemetry: TelemetryConfig = { enabled: true, port: 49321, interval_ms: 1000 };
   private wifi: WifiStatus = {
     active: true,
     mode: 'sta',
@@ -719,7 +741,7 @@ export class DemoTransport implements SigCapTransport {
       board: 'SigCap',
       rev: 'REV_A',
       module: 'ESP32-S3-MINI-1-N4R2',
-      fw_version: '0.5.0',
+      fw_version: '0.7.0',
       idf_version: 'v5.5.6',
       chip_rev: 'v0.2',
       mac: '1C:29:04:C3:CD:5C',
@@ -734,6 +756,7 @@ export class DemoTransport implements SigCapTransport {
       boot_pressed: false,
       temp_c: 27.4,
       wifi: this.wifi,
+      telemetry: { ...this.telemetry },
       adc: {
         i_range_reg: this.iRange,
         i_range_name: '+/-2.560V (0.625*VREF)',
@@ -743,6 +766,15 @@ export class DemoTransport implements SigCapTransport {
       calibration: this.cal,
       last_capture_id: this.seq,
     };
+  }
+
+  async getTelemetry(): Promise<TelemetryConfig> {
+    return { ...this.telemetry };
+  }
+
+  async setTelemetry(enabled: boolean): Promise<TelemetryConfig> {
+    this.telemetry.enabled = enabled;
+    return this.getTelemetry();
   }
 
   async getWifi(): Promise<WifiStatus> {

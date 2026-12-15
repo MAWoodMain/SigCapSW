@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CaptureOptions, TransportKind } from '../lib/types';
 
-export type ModalId = 'none' | 'connect' | 'wifi' | 'adc' | 'cal' | 'filter' | 'axis' | 'export' | 'diag' | 'about';
+export type ModalId = 'none' | 'connect' | 'wifi' | 'telemetry' | 'adc' | 'cal' | 'filter' | 'axis' | 'export' | 'diag' | 'about';
 
 interface TopMenuBarProps {
   transportKind: TransportKind;
@@ -256,6 +256,9 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
             <div className="menu-dropdown">
               <button className="menu-item" disabled={!connected} onClick={act(() => onOpenModal('wifi'))}>
                 <span>Wi-Fi Credentials &amp; TX Power…</span>
+              </button>
+              <button className="menu-item" disabled={!connected} onClick={act(() => onOpenModal('telemetry'))}>
+                <span>UDP Telemetry…</span>
               </button>
               <button className="menu-item" disabled={!connected} onClick={act(() => onOpenModal('adc'))}>
                 <span>ADC Ranges &amp; Registers…</span>

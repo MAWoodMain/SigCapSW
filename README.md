@@ -20,6 +20,12 @@ Visual aesthetic inspired by **[T76-org/drpd](https://github.com/T76-org/drpd)**
   - **Device Configuration Dialogs**: Wi-Fi scan/provision/TX-power/SoftAP, ADS8681W range selection & register/alarm viewer + test patterns, NVS zero/span/manual calibration, full hardware self-test (`T1–T11`), reboot, and raw USB console.
   - **Themes**: Dark (default), Light, High-Contrast, and Colorblind-safe palettes.
 
+## UDP telemetry
+
+Connect over USB or Wi-Fi and open **Settings → UDP Telemetry**. Check or clear **Broadcast power and energy over Wi-Fi**, then choose **Save to device**. Opening the dialog pauses live acquisition. Closing it resumes the previous live session.
+
+SigCapFW 0.7.0 enables broadcasting by default unless the device already has a saved preference. The device sends one-second summaries over UDP port 49321. Anyone on the local network can receive the unencrypted readings. To opt out before joining a network, configure the device over USB. Demo mode simulates the setting without sending packets.
+
 ## Local Development
 
 ```bash

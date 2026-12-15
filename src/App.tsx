@@ -579,7 +579,7 @@ export const App: React.FC = () => {
 
   // Continuous recording loop (gapless Core-1 stream over HTTP/Demo, burst fallback over USB)
   const deviceModalOpen =
-    activeModal === 'wifi' || activeModal === 'adc' || activeModal === 'cal' || activeModal === 'diag';
+    activeModal === 'telemetry' || activeModal === 'wifi' || activeModal === 'adc' || activeModal === 'cal' || activeModal === 'diag';
 
   useEffect(() => {
     if (!liveRunning || !transport) {

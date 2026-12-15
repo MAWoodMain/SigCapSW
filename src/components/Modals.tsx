@@ -44,6 +44,7 @@ import {
   WifiNetwork,
   WifiStatus,
 } from '../lib/types';
+import { TelemetryModal } from './TelemetryModal';
 import { ModalId } from './TopMenuBar';
 
 interface ModalsProps {
@@ -72,7 +73,7 @@ interface ModalsProps {
   onConnectNetwork: (host: string) => Promise<void>;
   onStartDemo: () => Promise<void>;
   onDisconnect: () => Promise<void>;
-  onStatusUpdated: (s: DeviceStatus) => void;
+  onStatusUpdated: React.Dispatch<React.SetStateAction<DeviceStatus | null>>;
   onWifiUpdated: (w: WifiStatus) => void;
   onAdcUpdated: (r: AdcRegsResponse) => void;
   onCalUpdated: (c: CalibrationData) => void;
@@ -158,6 +159,15 @@ export const Modals: React.FC<ModalsProps> = ({
           onConnectNetwork={onConnectNetwork}
           onStartDemo={onStartDemo}
           onDisconnect={onDisconnect}
+          onClose={onClose}
+        />
+      )}
+      {activeModal === 'telemetry' && (
+        <TelemetryModal
+          key={status?.mac}
+          transport={transport}
+          status={status}
+          onStatusUpdated={onStatusUpdated}
           onClose={onClose}
         />
       )}
