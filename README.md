@@ -6,6 +6,10 @@ Designed to run statically on **GitHub Pages** with zero local backend required 
 
 Visual aesthetic inspired by **[T76-org/drpd](https://github.com/T76-org/drpd)**.
 
+## Recorder timing
+
+The overview, waveform, statistics and viewport CSV use the same stored samples. The first chunk sets the time origin. Each retained sample advances time by one sample period. Gap markers indicate reported losses, and pauses and missing samples add no time to the plot. After an interruption, treat ABS T and CSV timestamps as estimates on this sample timeline. Use the event log for wall-clock times of connection errors.
+
 ## Features
 
 - **Dual Transports + Built-in Demo Mode**

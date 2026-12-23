@@ -17,6 +17,7 @@ import {
   resolveActiveFilterFreqs,
 } from '../lib/dsp';
 import {
+  computePinnedSampleRange,
   RollWaveSnapshot,
   WAVE_BUDGET_MB_OPTIONS,
   WaveBudgetMb,
@@ -236,8 +237,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     let startLog = 0;
     let count = ringLen;
     if (useViewport) {
-      const idx0 = Math.max(0, Math.min(ringLen - 2, Math.round(recZoom.start * (ringLen - 1))));
-      const idx1 = Math.min(ringLen - 1, Math.max(idx0 + 1, Math.round(recZoom.end * (ringLen - 1))));
+      const { startSampleId: idx0, endSampleId: idx1 } = computePinnedSampleRange(0, ringLen, recZoom);
       const visCount = idx1 - idx0 + 1;
       const nFft = largestPow2(visCount, maxN);
       if (nFft < 16) {
@@ -959,8 +959,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     ctx.restore();
 
     // 2) MIDDLE PANE: FULL-RESOLUTION RAW WAVEFORM
-    const idx0 = Math.max(0, Math.min(ringLen - 2, Math.round(recZoom.start * (ringLen - 1))));
-    const idx1 = Math.min(ringLen - 1, Math.max(idx0 + 1, Math.round(recZoom.end * (ringLen - 1))));
+    const { startSampleId: idx0, endSampleId: idx1 } = computePinnedSampleRange(0, ringLen, recZoom);
     const visCount = idx1 - idx0 + 1;
 
     const filtLimit = liveRunning && !recViewportFixed ? 65_536 : 250_000;
@@ -1648,7 +1647,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
               <button
                 className={`btn ${absTimeAxis ? 'btn-active' : ''}`}
                 onClick={() => setAbsTimeAxis((v) => !v)}
-                title="Toggle X-axis labels between relative elapsed time (REL T) and wall-clock time (ABS T)"
+                title="Toggle X-axis labels between relative elapsed time (REL T) and estimated time (ABS T). Both count stored samples only, excluding gaps and pauses."
               >
                 {absTimeAxis ? 'ABS T' : 'REL T'}
               </button>

@@ -1,5 +1,5 @@
 import { applySoftFilterArrays, describeSoftFilter } from './dsp';
-import { RollWaveRing, RollWaveSnapshot } from './rollRing';
+import { computePinnedSampleRange, RollWaveRing, RollWaveSnapshot } from './rollRing';
 import { CaptureDataset, RollPoint, SoftFilterConfig } from './types';
 
 export type ExportSourceId =
@@ -315,8 +315,7 @@ export function resolveExportRange(cfg: ExportConfig, data: ExportDataBundle): R
   let count = ringLen;
   if (cfg.scope === 'viewport') {
     if (cfg.source === 'rec_wave') {
-      const idx0 = Math.max(0, Math.floor(data.recZoom.start * (ringLen - 1)));
-      const idx1 = Math.min(ringLen - 1, Math.max(idx0 + 1, Math.ceil(data.recZoom.end * (ringLen - 1))));
+      const { startSampleId: idx0, endSampleId: idx1 } = computePinnedSampleRange(0, ringLen, data.recZoom);
       startLog = idx0;
       count = idx1 - idx0 + 1;
     } else {
