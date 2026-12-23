@@ -427,23 +427,23 @@ export function rebuildTrendFromRing(
   const applyFilt = filterCfg.enabled && ringLen <= 2_000_000;
   const oldestMs = ring.oldestTimeMs;
   const oldestId = ring.oldestSampleId;
-  const gapIds = ring.gapSampleIds;
+  const gaps = ring.gaps;
   let gapCursor = 0;
 
   const out: RollPoint[] = [];
   const chunkLen = 32_768;
 
-  for (let pos = 0; pos < ringLen; pos += chunkLen) {
-    const take = Math.min(chunkLen, ringLen - pos);
-    const segStartId = oldestId + pos;
-    const segEndId = segStartId + take;
-
+  // Keep rebuilds on the same boundaries as the live stream, including
+  // multiple gaps inside a single processing block.
+  let runStart = 0;
+  for (let pos = 0; pos < ringLen;) {
     let dropped = 0;
-    while (gapCursor < gapIds.length && gapIds[gapCursor] < segStartId) gapCursor++;
-    while (gapCursor < gapIds.length && gapIds[gapCursor] < segEndId) {
-      dropped += 1;
-      gapCursor++;
+    if (gaps[gapCursor]?.sampleId === oldestId + pos) {
+      dropped = gaps[gapCursor++].dropped;
+      runStart = pos;
     }
+    const runEnd = gapCursor < gaps.length ? gaps[gapCursor].sampleId - oldestId : ringLen;
+    const take = Math.min(chunkLen, runEnd - pos);
 
     const rawEng = ring.copySlice(pos, take, false);
     const rawMv = ring.copySlice(pos, take, true);
@@ -466,8 +466,8 @@ export function rebuildTrendFromRing(
     let vmvArr = rawMv.v;
     let imvArr = rawMv.i;
     if (applyFilt) {
-      const padL = Math.min(256, pos);
-      const padR = Math.min(256, ringLen - (pos + take));
+      const padL = Math.min(256, pos - runStart);
+      const padR = Math.min(256, runEnd - (pos + take));
       const padEng = ring.copySlice(pos - padL, take + padL + padR, false);
       const filtEng = applySoftFilterArrays(padEng.v, padEng.i, fs, filterCfg);
       vArr = filtEng.v.subarray(padL, padL + take);
@@ -494,6 +494,7 @@ export function rebuildTrendFromRing(
       transferMs: 0,
     });
     for (let j = 0; j < pts.length; j++) out.push(pts[j]);
+    pos += take;
   }
 
   return out.length > maxPoints ? out.slice(out.length - maxPoints) : out;

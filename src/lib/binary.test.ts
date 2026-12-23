@@ -142,6 +142,9 @@ describe('binary protocol & CRC-32', () => {
 
   it('propagates non-zero dropped sample counts in ContinuousStreamDecoder for gap alerting', () => {
     const prologue = makeSyntheticBinary([], 80000).subarray(0, SIGCAP_BIN_HEADER_BYTES);
+    const header = new DataView(prologue.buffer);
+    header.setUint16(6, 2, true);
+    header.setUint32(64, crc32(prologue.subarray(0, 64)), true);
     const chunk = new Uint8Array(SIGCAP_STREAM_CHUNK_HDR_BYTES + 4 * 4);
     const dv = new DataView(chunk.buffer);
     dv.setUint32(0, SIGCAP_CHUNK_MAGIC, true);
@@ -160,6 +163,37 @@ describe('binary protocol & CRC-32', () => {
     expect(got[0].id).toBe(42);
     expect(got[0].header.achievedRateHz).toBe(80000);
     expect(got[0].header.droppedSamples).toBe(17);
+    const ring = new RollWaveRing();
+    ring.append(got[0]);
+    expect(ring.unlocatedDrops).toBe(17);
+    expect(ring.gaps).toEqual([]);
+  });
+
+  it('locates full-width v3 losses after short frames across TCP fragments', () => {
+    const prologue = makeSyntheticBinary([], 20_000);
+    const header = new DataView(prologue.buffer);
+    header.setUint16(6, 3, true);
+    header.setUint32(64, crc32(prologue.subarray(0, 64)), true);
+    const decoder = new ContinuousStreamDecoder();
+    decoder.push(prologue);
+    const ring = new RollWaveRing();
+    for (const [seq, count, lost] of [[1, 544, 0], [2, 1, 90_001], [3, 800, 7]]) {
+      const frame = new Uint8Array(16 + count * 4);
+      const dv = new DataView(frame.buffer);
+      dv.setUint32(0, SIGCAP_CHUNK_MAGIC, true);
+      dv.setUint32(4, seq, true);
+      dv.setUint16(8, count, true);
+      dv.setUint16(10, Math.min(65535, lost), true);
+      dv.setUint32(12, lost, true);
+      expect(decoder.push(frame.subarray(0, 15))).toEqual([]);
+      const [ds] = decoder.push(frame.subarray(15));
+      expect(ds.header.achievedRateHz).toBe(20_000);
+      ring.append(ds);
+    }
+    expect(ring.gaps).toEqual([{ sampleId: 544, dropped: 90_001 }, { sampleId: 545, dropped: 7 }]);
+    expect(ring.length).toBe(1345);
+    ring.clear();
+    expect(ring.gaps).toEqual([]);
   });
 });
 
@@ -352,6 +386,7 @@ describe('DSP metrics & FFT', () => {
         ds.iCodes[i] = 32768 + startCode + i;
       }
       // Inject an exact 1-sample spike inside the chunk to test pyramid peak preservation
+      ds.header.formatVersion = 3;
       ds.header.droppedSamples = dropped;
       return ds;
     };
@@ -369,7 +404,7 @@ describe('DSP metrics & FFT', () => {
     }
     const mid = ring.copySlice(8, 6, true);
     expect(mid.v.length).toBe(6);
-    expect(ring.gapSampleIds).toEqual([10]);
+    expect(ring.gaps).toEqual([{ sampleId: 10, dropped: 5 }]);
 
     // Verify stopWhenFull caps recording cleanly at budget
     const capped = new RollWaveRing(1, { customSlabSamples: 1024, stopWhenFull: true });

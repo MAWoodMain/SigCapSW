@@ -275,7 +275,7 @@ export function computeRollRingStats(params: {
   const rangeStartId = oldestId + s;
   const rangeEndId = rangeStartId + n - 1;
   let gapCount = 0;
-  for (const gId of ring.gapSampleIds) {
+  for (const { sampleId: gId } of ring.gaps) {
     if (gId >= rangeStartId && gId <= rangeEndId) gapCount++;
   }
 
