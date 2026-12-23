@@ -186,7 +186,8 @@ export class RollWaveRing {
   sampleRateHz = 0;
   originTimeMs = 0;
   latestTimeMs = 0;
-  gapSampleIds: number[] = [];
+  gaps: { sampleId: number; dropped: number }[] = [];
+  unlocatedDrops = 0;
   version = 0;
   atCapacity = false;
 
@@ -252,7 +253,8 @@ export class RollWaveRing {
     this.totalWritten = 0;
     this.originTimeMs = 0;
     this.latestTimeMs = 0;
-    this.gapSampleIds = [];
+    this.gaps = [];
+    this.unlocatedDrops = 0;
     this.atCapacity = false;
     this.version += 1;
   }
@@ -291,11 +293,9 @@ export class RollWaveRing {
       this.length -= oldest.length;
     }
     const minId = this.oldestSampleId;
-    if (this.gapSampleIds.length > 0 && this.gapSampleIds[0] < minId) {
-      let drop = 0;
-      while (drop < this.gapSampleIds.length && this.gapSampleIds[drop] < minId) drop++;
-      this.gapSampleIds.splice(0, drop);
-    }
+    let expired = 0;
+    while (expired < this.gaps.length && this.gaps[expired].sampleId < minId) expired++;
+    if (expired) this.gaps.splice(0, expired);
   }
 
   append(ds: CaptureDataset): RollWaveSnapshot {
@@ -323,7 +323,12 @@ export class RollWaveRing {
     }
 
     if (ds.header.droppedSamples > 0) {
-      this.gapSampleIds.push(this.totalWritten);
+      if (ds.header.formatVersion === 3) {
+        this.gaps.push({ sampleId: this.totalWritten, dropped: ds.header.droppedSamples });
+      } else {
+        // Older devices report when the sender noticed loss, possibly a full buffer early.
+        this.unlocatedDrops += ds.header.droppedSamples;
+      }
     }
 
     const scale = scaleFromHeader(ds);

@@ -117,6 +117,17 @@ describe('buildExportChunks', () => {
     expect(lines[0]).toContain('signal=filtered(');
     expect(lines[1]).toBe('index\ttime_s\ttimestamp_iso\tv_volts\ti_amps\tpower_w');
     expect(lines.length).toBe(7); // metadata + header + 5 preview rows
+
+    const after = generateDemoDataset(8, 1000, 20_000);
+    after.header.formatVersion = 3;
+    after.header.droppedSamples = 80_000;
+    bundle.recWave = ring.append(after);
+    bundle.recZoom = { start: 999 / 1999, end: 1001 / 1999 };
+    for (const filterMode of ['raw', 'filtered'] as const) {
+      const csv = buildExportChunks({ ...cfg, filterMode }, bundle).chunks.join('').trim().split('\n');
+      expect(csv[1]).toMatch(/dropped_before$/);
+      expect(csv.slice(2).map((row) => row.split('\t').at(-1))).toEqual(['0', '80000', '0']);
+    }
   });
 
   it('exports trend points with selectable fields including cycle lock', () => {

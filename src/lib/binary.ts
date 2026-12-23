@@ -169,7 +169,7 @@ export function buildDatasetFromBinary(
   );
 }
 
-export function parseStreamChunkHeader(bytes: Uint8Array): StreamChunkHeader {
+export function parseStreamChunkHeader(bytes: Uint8Array, version = 2): StreamChunkHeader {
   if (bytes.byteLength < SIGCAP_STREAM_CHUNK_HDR_BYTES) {
     throw new Error(`Stream chunk header too short (${bytes.byteLength} bytes)`);
   }
@@ -182,8 +182,10 @@ export function parseStreamChunkHeader(bytes: Uint8Array): StreamChunkHeader {
     magic,
     seq: dv.getUint32(4, true),
     sampleCount: dv.getUint16(8, true),
-    dropped: dv.getUint16(10, true),
-    achievedHz: dv.getUint32(12, true),
+    // v3 moves the rate exclusively to the prologue and uses the last
+    // word for a full-width count immediately before this payload.
+    dropped: version === 3 ? dv.getUint32(12, true) : dv.getUint16(10, true),
+    achievedHz: version === 3 ? 0 : dv.getUint32(12, true),
   };
 }
 
@@ -207,12 +209,15 @@ export class ContinuousStreamDecoder {
     if (!this.prologue) {
       if (this.buf.byteLength < SIGCAP_BIN_HEADER_BYTES) return out;
       this.prologue = parseBinaryHeader(this.buf.subarray(0, SIGCAP_BIN_HEADER_BYTES));
+      if (![1, 2, 3].includes(this.prologue.formatVersion)) {
+        throw new Error(`Unsupported stream version ${this.prologue.formatVersion}`);
+      }
       this.buf = this.buf.subarray(SIGCAP_BIN_HEADER_BYTES);
       this.lastChunkMs = performance.now();
     }
 
     while (this.buf.byteLength >= SIGCAP_STREAM_CHUNK_HDR_BYTES) {
-      const chdr = parseStreamChunkHeader(this.buf);
+      const chdr = parseStreamChunkHeader(this.buf, this.prologue.formatVersion);
       const frameBytes = SIGCAP_STREAM_CHUNK_HDR_BYTES + chdr.sampleCount * 4;
       if (this.buf.byteLength < frameBytes) break;
 

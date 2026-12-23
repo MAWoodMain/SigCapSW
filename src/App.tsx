@@ -455,7 +455,9 @@ export const App: React.FC = () => {
           src,
           'error',
           'REC_GAP',
-          `GAP in chunk #${ds.id}: +${dropped.toLocaleString()} dropped sample(s) (total ${recDropsRef.current.toLocaleString()})`,
+          rawDs.header.formatVersion === 3
+            ? `GAP before sample #${recSnap.ring.totalWritten - rawDs.vCodes.length} · ${dropped.toLocaleString()} missing pairs (chunk #${ds.id})`
+            : `Loss reported in chunk #${ds.id} · ${dropped.toLocaleString()} missing pairs, position unknown on legacy firmware`,
         );
       }
 

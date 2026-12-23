@@ -414,6 +414,7 @@ function buildTrendChunks(
 function buildWaveHeaderChunks(
   cfg: ExportConfig,
   metaLine: string,
+  includeGaps = false,
 ): string[] {
   const delim = cfg.delimiter;
   const eol = cfg.lineEnding;
@@ -429,6 +430,7 @@ function buildWaveHeaderChunks(
   if (f.i_adc_mv) cols.push('i_adc_mv');
   if (f.v_code) cols.push('v_code');
   if (f.i_code) cols.push('i_code');
+  if (includeGaps) cols.push('dropped_before');
 
   const lines: string[] = [];
   if (cfg.includeMetadata) lines.push(metaLine);
@@ -454,7 +456,14 @@ function buildWaveChunksFromRing(
   const activeFilterDesc = useFilt ? describeSoftFilter({ ...filterCfg, enabled: true }, fs) : 'raw';
   const startTimeMs = ring.oldestTimeMs + (startLog / fs) * 1000;
   const metaLine = `# SigCap REV A export=${sourceName} scope=${cfg.scope} samples=${count} rate_hz=${fs} signal=${useFilt ? `filtered(${activeFilterDesc})` : 'raw'}`;
-  const chunks = buildWaveHeaderChunks(cfg, metaLine);
+  // Export the count on the first retained row, even at a viewport edge.
+  const firstId = ring.oldestSampleId + startLog;
+  const gaps = ring.gaps.filter((g) => g.sampleId >= firstId && g.sampleId < firstId + count);
+  let cursor = 0;
+  const gapAt = (offset: number) =>
+    gaps[cursor]?.sampleId === firstId + offset ? String(gaps[cursor++].dropped) : '0';
+  const warning = ring.unlocatedDrops ? ' legacy_loss_position=unknown' : '';
+  const chunks = buildWaveHeaderChunks(cfg, metaLine + warning, gaps.length > 0);
 
   const emitCount = maxRows !== undefined ? Math.min(count, maxRows) : count;
   if (emitCount <= 0) return chunks;
@@ -506,6 +515,7 @@ function buildWaveChunksFromRing(
         if (f.i_adc_mv) row.push((iMvArr ? iMvArr[k] : 0).toFixed(spec.mvDec));
         if (f.v_code) row.push(String(vCodesOut ? vCodesOut[k] : 0));
         if (f.i_code) row.push(String(iCodesOut ? iCodesOut[k] : 0));
+        if (gaps.length) row.push(gapAt(k));
         lines[k - s] = row.join(delim);
       }
       chunks.push(lines.join(eol) + eol);
@@ -539,6 +549,7 @@ function buildWaveChunksFromRing(
       if (f.i_adc_mv) row.push(((cI - 32768) * iMv).toFixed(spec.mvDec));
       if (f.v_code) row.push(String(cV));
       if (f.i_code) row.push(String(cI));
+      if (gaps.length) row.push(gapAt(emitted));
       batch.push(row.join(delim));
       emitted++;
       if (batch.length >= 8192) {

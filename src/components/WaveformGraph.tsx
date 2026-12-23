@@ -941,6 +941,16 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     } else if (!showI) {
       drawYAxisLabels(ovTop, ovH, ovIAxis, 'right', iUnit, textMuted);
     }
+    // Use sample positions even when the overview and waveform zoom independently.
+    ctx.save();
+    ctx.fillStyle = getVar('--status-error', '#ef4444');
+    for (const gap of ring.gaps) {
+      const frac = (gap.sampleId - ring.oldestSampleId) / (ringLen - 1);
+      if (frac >= ovS && frac <= ovE) {
+        ctx.fillRect(padL + ((frac - ovS) / ovSpanFrac) * pw, ovTop + ovH - 7, 1, 7);
+      }
+    }
+    ctx.restore();
     drawXTickLabels(ovTop, ovH, ovXItems);
 
     ctx.save();
@@ -1091,16 +1101,21 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
     ctx.rect(padL, waveTop, pw, waveH);
     ctx.clip();
 
+    const firstId = ring.oldestSampleId + idx0;
+    const visibleGaps = ring.gaps.filter((g) => g.sampleId >= firstId && g.sampleId < firstId + visCount);
     if (decodedV && decodedI) {
       const drawArr = (arr: Float64Array, dc: number, ax: AxisScale, color: string, lw: number) => {
         ctx.strokeStyle = color;
         ctx.lineWidth = lw;
         ctx.beginPath();
         if (visCount <= pw * 2) {
+          let boundary = 0;
           for (let k = 0; k < visCount; k++) {
             const x = padL + (k / Math.max(1, visCount - 1)) * pw;
             const y = yOfW(arr[k] - dc, ax);
-            if (k === 0) ctx.moveTo(x, y);
+            const afterGap = visibleGaps[boundary]?.sampleId === firstId + k;
+            if (afterGap) boundary++;
+            if (k === 0 || afterGap) ctx.moveTo(x, y);
             else ctx.lineTo(x, y);
           }
         } else {
@@ -1139,27 +1154,33 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
       if (showI) drawBuckets(buckets.iLo, buckets.iHi, iMean, iAxis, colI, 1.4);
     }
 
-    if (ring.gapSampleIds.length > 0) {
-      const colErr = getVar('--status-error', '#ef4444');
-      const visStartSampleId = ring.oldestSampleId + idx0;
-      const visEndSampleId = visStartSampleId + visCount - 1;
-      for (const gId of ring.gapSampleIds) {
-        if (gId < visStartSampleId || gId > visEndSampleId) continue;
-        const gx = padL + ((gId - visStartSampleId) / Math.max(1, visCount - 1)) * pw;
-        ctx.save();
-        ctx.strokeStyle = colErr;
-        ctx.lineWidth = 1.6;
-        ctx.setLineDash([4, 3]);
+    if (visibleGaps.length) {
+      ctx.save();
+      ctx.strokeStyle = ctx.fillStyle = getVar('--status-error', '#ef4444');
+      ctx.textBaseline = 'top';
+      ctx.textAlign = 'left';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
+      let lastX = -Infinity;
+      let labelEnd = -Infinity;
+      for (const { sampleId, dropped } of visibleGaps) {
+        const gx = padL + ((sampleId - firstId) / (visCount - 1)) * pw;
+        // At overview scale, avoid painting over the entire waveform.
+        if (gx - lastX < 1) continue;
         ctx.beginPath();
         ctx.moveTo(gx, waveTop);
-        ctx.lineTo(gx, waveTop + waveH);
+        ctx.lineTo(gx, waveTop + (gx - lastX < 5 ? 12 : waveH));
         ctx.stroke();
-        ctx.fillStyle = colErr;
-        ctx.textAlign = gx > W - padR - 36 ? 'right' : 'left';
-        ctx.textBaseline = 'top';
-        ctx.fillText('GAP', gx + (gx > W - padR - 36 ? -3 : 3), waveTop + 4);
-        ctx.restore();
+        lastX = gx;
+        const label = `GAP −${dropped.toLocaleString()}`;
+        const width = ctx.measureText(label).width;
+        const left = gx + width + 3 > W - padR ? gx - width - 3 : gx + 3;
+        if (left > labelEnd) {
+          ctx.fillText(label, left, waveTop + 14);
+          labelEnd = left + width + 8;
+        }
       }
+      ctx.restore();
     }
     ctx.restore();
 
@@ -1513,7 +1534,7 @@ export const WaveformGraph: React.FC<WaveformGraphProps> = ({
             }
           >
             {recTotalDrops > 0
-              ? `⚠ GAP: ${recTotalDrops.toLocaleString()} DROPS (${recGapEvents})`
+              ? `⚠ GAP: ${recTotalDrops.toLocaleString()} DROPS (${recGapEvents})${recWave?.ring.unlocatedDrops ? ' · LOCATION UNKNOWN' : ''}`
               : recWave?.atCapacity
                 ? 'BUFFER FULL'
                 : liveRunning

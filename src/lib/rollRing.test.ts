@@ -88,3 +88,17 @@ describe('REC viewport FIXED pinning vs ROLL tracking', () => {
     }
   });
 });
+
+describe('Gap marker retention', () => {
+  it('evicts expired markers and preserves the exact boundary at the new oldest sample', () => {
+    const ring = new RollWaveRing(1, { customSlabSamples: 1024 });
+    const chunk = generateDemoDataset(1, 1024, 20_000);
+    chunk.header.formatVersion = 3;
+    for (let k = 0; k <= 256; k++) {
+      chunk.header.droppedSamples = k < 2 ? k + 1 : 0;
+      ring.append(chunk);
+    }
+    expect(ring.oldestSampleId).toBe(1024);
+    expect(ring.gaps).toEqual([{ sampleId: 1024, dropped: 2 }]);
+  });
+});

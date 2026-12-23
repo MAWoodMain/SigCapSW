@@ -201,6 +201,7 @@ describe('Recorder sample timeline', () => {
     for (let k = 0; k < 20; k++) {
       const ds = generateDemoDataset(k + 1, 800, 20_000);
       ds.timestampMs = start + (k + 1) * 40 + (k >= 10 ? 100 : 0) + (k >= 14 ? 17_000 : 0);
+      ds.header.formatVersion = 3;
       ds.header.droppedSamples = k === 10 ? 2000 : 0;
       ds.iAmps.fill(k < 5 ? 0.05 : 0.44);
       ds.iCodes.fill(k < 5 ? 32794 : 32998);
@@ -213,9 +214,11 @@ describe('Recorder sample timeline', () => {
       const step = points.find((p) => p.iRms > 0.25)!;
       expect(step.tMs - ring.oldestTimeMs).toBeCloseTo(240, 3);
     }
+    expect(rebuilt.reduce((sum, p) => sum + p.droppedSamples, 0)).toBe(2000);
+    expect(rebuilt.find((p) => p.droppedSamples)?.tMs).toBe(start + 440);
     expect(ring.oldestTimeMs).toBe(start);
     expect(ring.latestTimeMs).toBe(start + 800);
-    expect(ring.gapSampleIds).toEqual([8000]);
+    expect(ring.gaps).toEqual([{ sampleId: 8000, dropped: 2000 }]);
     expect(live.reduce((sum, p) => sum + p.droppedSamples, 0)).toBe(2000);
 
     ring.clear();

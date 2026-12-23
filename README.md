@@ -10,6 +10,12 @@ Visual aesthetic inspired by **[T76-org/drpd](https://github.com/T76-org/drpd)**
 
 The overview, waveform, statistics and viewport CSV use the same stored samples. The first chunk sets the time origin. Each retained sample advances time by one sample period. Gap markers indicate reported losses, and pauses and missing samples add no time to the plot. After an interruption, treat ABS T and CSV timestamps as estimates on this sample timeline. Use the event log for wall-clock times of connection errors.
 
+### Reading gap markers
+
+With [SigCapFW 0.7.2](https://github.com/MAWoodMain/SigCapFW/pull/3) the viewer requests stream format 3. Red overview ticks and waveform markers identify the first retained pair after a gap. Zoom in to separate dense markers. The number on a label is the number of missing pairs immediately before that sample. Waveform CSVs containing confirmed boundaries include a final `dropped_before` column with the same count, zero elsewhere.
+
+Older firmware can report a loss while older samples are still queued. The recorder shows **LOCATION UNKNOWN** and retains the loss total without guessing a position. A disconnect with no following payload cannot supply a final boundary.
+
 ## Features
 
 - **Dual Transports + Built-in Demo Mode**
