@@ -111,7 +111,8 @@ describe('buildExportChunks', () => {
 
     const { chunks, rowCount } = buildExportChunks(cfg, bundle, 5);
     const lines = chunks.join('').trim().split('\n');
-    expect(rowCount).toBeGreaterThan(95);
+    expect(rowCount).toBe(101); // Visible samples 100 through 200 inclusive
+    expect(lines[2].split('\t')[0]).toBe('100');
     expect(lines[0]).toContain('# SigCap REV A export=rec_wave');
     expect(lines[0]).toContain('signal=filtered(');
     expect(lines[1]).toBe('index\ttime_s\ttimestamp_iso\tv_volts\ti_amps\tpower_w');

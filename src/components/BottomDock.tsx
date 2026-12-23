@@ -4,7 +4,7 @@ import {
   FundamentalMode,
   SpectralAnalysis,
 } from '../lib/harmonics';
-import { RollWaveSnapshot } from '../lib/rollRing';
+import { computePinnedSampleRange, RollWaveSnapshot } from '../lib/rollRing';
 import {
   computeRollRingStats,
   formatDurationSec,
@@ -139,8 +139,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
         liveRunning,
       });
     }
-    const idx0 = Math.max(0, Math.min(ringLen - 2, Math.round(recZoom.start * (ringLen - 1))));
-    const idx1 = Math.min(ringLen - 1, Math.max(idx0 + 1, Math.round(recZoom.end * (ringLen - 1))));
+    const { startSampleId: idx0, endSampleId: idx1 } = computePinnedSampleRange(0, ringLen, recZoom);
     return computeRollRingStats({
       ring,
       startLogical: idx0,
@@ -182,8 +181,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
         maxHarmonic: maxHarm,
       });
     }
-    const idx0 = Math.max(0, Math.min(ringLen - 2, Math.round(recZoom.start * (ringLen - 1))));
-    const idx1 = Math.min(ringLen - 1, Math.max(idx0 + 1, Math.round(recZoom.end * (ringLen - 1))));
+    const { startSampleId: idx0, endSampleId: idx1 } = computePinnedSampleRange(0, ringLen, recZoom);
     return computeSpectralAnalysisFromRing({
       ring,
       startLogical: idx0,

@@ -190,3 +190,37 @@ describe('TrendAggregator', () => {
     expect(pts200Locked[1].vRms).toBeCloseTo(ds.metrics.vRms, 0);
   });
 });
+
+describe('Recorder sample timeline', () => {
+  it('keeps a load step at the same sample after drops, a long stall and a trend rebuild', () => {
+    const ring = new RollWaveRing();
+    const agg = new TrendAggregator();
+    agg.configure(40, false);
+    const start = 1_700_000_000_000;
+    const live = [];
+    for (let k = 0; k < 20; k++) {
+      const ds = generateDemoDataset(k + 1, 800, 20_000);
+      ds.timestampMs = start + (k + 1) * 40 + (k >= 10 ? 100 : 0) + (k >= 14 ? 17_000 : 0);
+      ds.header.droppedSamples = k === 10 ? 2000 : 0;
+      ds.iAmps.fill(k < 5 ? 0.05 : 0.44);
+      ds.iCodes.fill(k < 5 ? 32794 : 32998);
+      const snap = ring.append(ds);
+      live.push(...agg.pushChunk(ds, ds.vVolts, 230, 50, snap.latestTimeMs));
+    }
+
+    const rebuilt = rebuildTrendFromRing(ring, 40, false, { ...DEFAULT_SOFT_FILTER, enabled: false });
+    for (const points of [live, rebuilt]) {
+      const step = points.find((p) => p.iRms > 0.25)!;
+      expect(step.tMs - ring.oldestTimeMs).toBeCloseTo(240, 3);
+    }
+    expect(ring.oldestTimeMs).toBe(start);
+    expect(ring.latestTimeMs).toBe(start + 800);
+    expect(ring.gapSampleIds).toEqual([8000]);
+    expect(live.reduce((sum, p) => sum + p.droppedSamples, 0)).toBe(2000);
+
+    ring.clear();
+    const next = generateDemoDataset(21, 800, 20_000);
+    next.timestampMs = start + 60_040;
+    expect(ring.append(next).oldestTimeMs).toBe(start + 60_000);
+  });
+});

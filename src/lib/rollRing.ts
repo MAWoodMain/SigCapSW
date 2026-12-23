@@ -227,10 +227,7 @@ export class RollWaveRing {
 
   get oldestTimeMs(): number {
     if (this.length <= 0 || !(this.sampleRateHz > 0)) return this.latestTimeMs;
-    if (this.originTimeMs > 0) {
-      return this.originTimeMs + (this.oldestSampleId / this.sampleRateHz) * 1000;
-    }
-    return this.latestTimeMs - (this.length / this.sampleRateHz) * 1000;
+    return this.originTimeMs + (this.oldestSampleId / this.sampleRateHz) * 1000;
   }
 
   setStopWhenFull(stopWhenFull: boolean): void {
@@ -379,23 +376,14 @@ export class RollWaveRing {
       rem -= take;
     }
 
+    // History points retain their original timestamps. Moving the origin on a
+    // drop or pause would shift every raw sample relative to those points.
+    // Gaps are markers, not slots in the stored waveform.
+    if (this.totalWritten === 0) {
+      this.originTimeMs = (ds.timestampMs || Date.now()) - (n / fs) * 1000;
+    }
     this.totalWritten += allowedN;
-    const arrivalMs = ds.timestampMs || Date.now();
-    if (this.originTimeMs === 0) {
-      this.originTimeMs = arrivalMs - (this.totalWritten / fs) * 1000;
-    } else if (ds.header.droppedSamples > 0) {
-      this.originTimeMs += (ds.header.droppedSamples / fs) * 1000;
-    }
-    const sampleClockNowMs = this.originTimeMs + (this.totalWritten / fs) * 1000;
-    // Stay strictly locked to the hardware sample clock during continuous streaming (eliminates
-    // Wi-Fi TCP arrival jitter on Overview Trend & ABS T labels), while still re-anchoring if
-    // the user stops and resumes recording after a >2 s pause.
-    if (Math.abs(arrivalMs - sampleClockNowMs) > 2000) {
-      this.originTimeMs = arrivalMs - (this.totalWritten / fs) * 1000;
-      this.latestTimeMs = arrivalMs;
-    } else {
-      this.latestTimeMs = sampleClockNowMs;
-    }
+    this.latestTimeMs = this.originTimeMs + (this.totalWritten / fs) * 1000;
     if (this.stopWhenFull) {
       if (this.length >= this.maxSamples) this.atCapacity = true;
     } else {
